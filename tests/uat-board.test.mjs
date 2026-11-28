@@ -18,6 +18,21 @@ function commitKit(run) {
   git(run.root, 'commit', '-q', '--allow-empty', '-m', 'kit');
 }
 
+// The longest a test waits for the board: to print its address, to answer a
+// request, or to exit once stopped. A board that hangs fails its test instead
+// of holding the suite until CI gives up.
+const BOARD_WAIT = 60_000;
+
+// Settles as `promise` does, or rejects once `BOARD_WAIT` has passed, naming
+// `what` it waited for.
+function withinBoardWait(promise, what) {
+  let timer;
+  const timedOut = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`timed out after ${BOARD_WAIT} ms waiting for ${what}`)), BOARD_WAIT);
+  });
+  return Promise.race([promise, timedOut]).finally(() => clearTimeout(timer));
+}
+
 // Starts the board and resolves once it prints its address, with what it
 // printed. The board is stopped when the test ends.
 const startBoard = (t, env, ...args) => startBoardFrom(t, runScript, env, ...args);
@@ -28,7 +43,7 @@ function startBoardFrom(t, script, env, ...args) {
   t.after(() => child.kill());
   let stdout = '';
   let stderr = '';
-  return new Promise((resolve, reject) => {
+  const listening = new Promise((resolve, reject) => {
     child.stdout.on('data', (chunk) => {
       stdout += chunk;
       try {
@@ -42,6 +57,7 @@ function startBoardFrom(t, script, env, ...args) {
     });
     child.on('close', (status) => reject(new Error(`board exited ${status}: ${stdout}${stderr}`)));
   });
+  return withinBoardWait(listening, 'the board to print its address');
 }
 
 // Records grades for the step under way, after its check.
@@ -64,7 +80,7 @@ function anotherRun(run, name, ...cases) {
 }
 
 async function getJson(url) {
-  const response = await fetch(url);
+  const response = await fetch(url, { signal: AbortSignal.timeout(BOARD_WAIT) });
   return { status: response.status, type: response.headers.get('content-type'), body: await response.json() };
 }
 
@@ -188,7 +204,7 @@ test('the board serves its page, and the page calls nothing but the board\'s end
   const gh = fakeGh(run.root, []);
 
   const { output } = await startBoard(t, gh.env, '--cases-dir', run.casesDir);
-  const response = await fetch(output.url);
+  const response = await fetch(output.url, { signal: AbortSignal.timeout(BOARD_WAIT) });
   const html = await response.text();
 
   assert.equal(response.status, 200);
@@ -220,7 +236,7 @@ test('the board serves its page, and the page calls nothing but the board\'s end
 function request(url, { method = 'GET', headers = {}, body } = {}) {
   const { hostname, port, pathname } = new URL(url);
   return new Promise((resolve, reject) => {
-    const sent = http.request({ hostname, port, path: pathname, method, headers }, (response) => {
+    const sent = http.request({ hostname, port, path: pathname, method, headers, signal: AbortSignal.timeout(BOARD_WAIT) }, (response) => {
       let text = '';
       response.on('data', (chunk) => {
         text += chunk;
@@ -320,7 +336,7 @@ const kitEnv = (kit, claude) => ({ ...fakeGh(kit.root, [], claude.env).env, UAT_
 
 // A POST of `body` as JSON to the board's `path`.
 async function post(url, path, body = {}) {
-  const response = await fetch(new URL(path, url), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const response = await fetch(new URL(path, url), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(BOARD_WAIT) });
   return { status: response.status, body: await response.json() };
 }
 
@@ -367,11 +383,13 @@ function killRuns(target) {
   }
 }
 
-// Stops the board and resolves once it has exited.
+// Stops the board and resolves once it has exited, or at once if it already
+// had, as its exit event would then never come.
 function stopBoard(board) {
+  if (board.exitCode !== null || board.signalCode !== null) return Promise.resolve();
   const exited = new Promise((resolve) => board.once('exit', resolve));
   board.kill();
-  return exited;
+  return withinBoardWait(exited, 'the board to exit once stopped');
 }
 
 test('a start launches one batch at main, as a detached unattended run in the queue\'s worktree with its log, and the run outlives the board', async (t) => {
