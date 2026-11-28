@@ -4,12 +4,12 @@
 
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 
-import { caseFile, fakeGh, git, makeRun, runScript, tempDir } from './uat-fixtures.mjs';
+import { caseFile, fakeClaude, fakeGh, git, makeQueueKit, makeRun, runScript, tempDir } from './uat-fixtures.mjs';
 
 // Makes the folder that holds the cases a git repo, as the kit is, with one
 // commit, so the board can read its release tags.
@@ -18,14 +18,32 @@ function commitKit(run) {
   git(run.root, 'commit', '-q', '--allow-empty', '-m', 'kit');
 }
 
+// The longest a test waits for the board: to print its address, to answer a
+// request, or to exit once stopped. A board that hangs fails its test instead
+// of holding the suite until CI gives up.
+const BOARD_WAIT = 60_000;
+
+// Settles as `promise` does, or rejects once `BOARD_WAIT` has passed, naming
+// `what` it waited for.
+function withinBoardWait(promise, what) {
+  let timer;
+  const timedOut = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`timed out after ${BOARD_WAIT} ms waiting for ${what}`)), BOARD_WAIT);
+  });
+  return Promise.race([promise, timedOut]).finally(() => clearTimeout(timer));
+}
+
 // Starts the board and resolves once it prints its address, with what it
 // printed. The board is stopped when the test ends.
-function startBoard(t, env, ...args) {
-  const child = spawn(process.execPath, [runScript, 'board', ...args], { env });
+const startBoard = (t, env, ...args) => startBoardFrom(t, runScript, env, ...args);
+
+// The same, with the board of the run.mjs `script`, such as a kit's.
+function startBoardFrom(t, script, env, ...args) {
+  const child = spawn(process.execPath, [script, 'board', ...args], { env });
   t.after(() => child.kill());
   let stdout = '';
   let stderr = '';
-  return new Promise((resolve, reject) => {
+  const listening = new Promise((resolve, reject) => {
     child.stdout.on('data', (chunk) => {
       stdout += chunk;
       try {
@@ -39,6 +57,7 @@ function startBoard(t, env, ...args) {
     });
     child.on('close', (status) => reject(new Error(`board exited ${status}: ${stdout}${stderr}`)));
   });
+  return withinBoardWait(listening, 'the board to print its address');
 }
 
 // Records grades for the step under way, after its check.
@@ -61,7 +80,7 @@ function anotherRun(run, name, ...cases) {
 }
 
 async function getJson(url) {
-  const response = await fetch(url);
+  const response = await fetch(url, { signal: AbortSignal.timeout(BOARD_WAIT) });
   return { status: response.status, type: response.headers.get('content-type'), body: await response.json() };
 }
 
@@ -114,8 +133,15 @@ test('the state holds each run under way in UAT_TARGET, case by case, and the la
       current: { case: 'b', started: true },
       verdicts: [{ case: 'a', verdict: 'Fail', line: 'two proven defects', assertions: { passed: 1, failed: 1 } }],
       left: ['c'],
+      // A run started by hand keeps no launch record, nor any pause.
+      by: null,
+      ref: null,
+      alive: false,
+      waiting: null,
+      stopped: null,
     },
   ]);
+  assert.equal(body.queue, null);
   assert.deepEqual(body.batches.map((batch) => batch.due), [
     [{ case: 'a', reason: 'not-passed', lastRun: { date: run.state().createdAt, issue: 126 } }],
     [{ case: 'b', reason: 'new' }],
@@ -178,7 +204,7 @@ test('the board serves its page, and the page calls nothing but the board\'s end
   const gh = fakeGh(run.root, []);
 
   const { output } = await startBoard(t, gh.env, '--cases-dir', run.casesDir);
-  const response = await fetch(output.url);
+  const response = await fetch(output.url, { signal: AbortSignal.timeout(BOARD_WAIT) });
   const html = await response.text();
 
   assert.equal(response.status, 200);
@@ -188,22 +214,29 @@ test('the board serves its page, and the page calls nothing but the board\'s end
   // script, style or frame, and no channel but fetch.
   assert.doesNotMatch(html, /\b[a-z][a-z+.-]*:\/\//i);
   assert.doesNotMatch(html, /<(script|link|img|iframe)\b[^>]*\b(src|href)=/i);
-  assert.doesNotMatch(html, /XMLHttpRequest|WebSocket|EventSource|sendBeacon|import\(/);
-  const called = [...html.matchAll(/fetch\(([^)]*)\)/g)].map(([, argument]) => argument.trim());
-  assert.ok(called.length > 0, 'the page reads the state');
-  for (const argument of called) {
-    const path = argument.match(/^'(\/api\/[a-z/-]+)'$/)?.[1];
-    assert.ok(path, `the page fetches only a fixed board endpoint, not ${argument}`);
-    const endpoint = await getJson(new URL(path, output.url));
-    assert.equal(endpoint.status, 200, `${path} answers`);
+  assert.doesNotMatch(html, /XMLHttpRequest|WebSocket|EventSource|sendBeacon|import\(|<form\b|\baction=/);
+  // One fetch, which takes its path from the page's fixed table of endpoints.
+  const calls = [...html.matchAll(/\bfetch\(([^,)]*)/g)].map(([, argument]) => argument.trim());
+  assert.deepEqual(calls, ['path'], 'the page calls fetch in one place');
+  const table = html.match(/const API = \{([^}]*)\}/)?.[1];
+  assert.ok(table, 'the page names its endpoints in one table');
+  assert.match(html, /function call\(name\b/, 'and calls each one by its name in that table');
+  const paths = [...table.matchAll(/'([^']*)'/g)].map(([, path]) => path);
+  assert.deepEqual(paths, ['/api/state', '/api/start', '/api/queue', '/api/stop', '/api/log']);
+  for (const path of paths) {
+    const endpoint = await request(new URL(path, output.url));
+    assert.notEqual(endpoint.body.message, `no ${path} on the board`, `${path} is one of the board's endpoints`);
   }
+  // And no path to anywhere else.
+  const elsewhere = [...html.matchAll(/['"`](\/[^'"`\s]*)['"`]/g)].map(([, path]) => path).filter((path) => !paths.includes(path));
+  assert.deepEqual(elsewhere, []);
 });
 
-// A raw request, to set what fetch will not let a test set, such as Host.
-function request(url, { method = 'GET', host } = {}) {
+// A raw request, to set what fetch will not let a test set, such as Host and Origin.
+function request(url, { method = 'GET', headers = {}, body } = {}) {
   const { hostname, port, pathname } = new URL(url);
   return new Promise((resolve, reject) => {
-    const sent = http.request({ hostname, port, path: pathname, method, headers: host ? { host } : {} }, (response) => {
+    const sent = http.request({ hostname, port, path: pathname, method, headers, signal: AbortSignal.timeout(BOARD_WAIT) }, (response) => {
       let text = '';
       response.on('data', (chunk) => {
         text += chunk;
@@ -211,24 +244,36 @@ function request(url, { method = 'GET', host } = {}) {
       response.on('end', () => resolve({ status: response.statusCode, body: JSON.parse(text) }));
     });
     sent.on('error', reject);
-    sent.end();
+    sent.end(body);
   });
 }
 
-test('the board is read-only, answers only to its loopback address, and names what it refuses', async (t) => {
+test('the board answers only to its loopback address, takes a POST only as JSON from its own page, and names what it refuses', async (t) => {
   const run = makeRun(t, [caseFile('a', { order: 1 })]);
   commitKit(run);
   const gh = fakeGh(run.root, []);
-  const { output } = await startBoard(t, gh.env, '--cases-dir', run.casesDir);
+  const target = tempDir(t);
+  const { output } = await startBoard(t, { ...gh.env, UAT_TARGET: target }, '--cases-dir', run.casesDir);
   const state = new URL('/api/state', output.url);
+  const start = new URL('/api/start', output.url);
+  const json = { 'content-type': 'application/json' };
+  const body = JSON.stringify({ cases: 'a' });
 
-  const posted = await request(state, { method: 'POST' });
-  const unknown = await request(new URL('/api/start', output.url));
-  const rebound = await request(state, { host: `uat.example:${state.port}` });
+  const posted = await request(state, { method: 'POST', headers: json, body: '{}' });
+  const unknown = await request(new URL('/api/nothing', output.url));
+  const rebound = await request(state, { headers: { host: `uat.example:${state.port}` } });
+  // A form on another site can post text but not JSON, and a script there sends its Origin.
+  const form = await request(start, { method: 'POST', headers: { 'content-type': 'text/plain' }, body });
+  const elsewhere = await request(start, { method: 'POST', headers: { ...json, origin: 'http://uat.example' }, body });
+  const notJson = await request(start, { method: 'POST', headers: json, body: 'cases=a' });
 
-  assert.deepEqual([posted.status, posted.body.message], [405, 'the board is read-only: POST /api/state']);
-  assert.deepEqual([unknown.status, unknown.body.message], [404, 'no /api/start on the board']);
+  assert.deepEqual([posted.status, posted.body.message], [405, 'the board takes no POST /api/state: only GET']);
+  assert.deepEqual([unknown.status, unknown.body.message], [404, 'no /api/nothing on the board']);
   assert.deepEqual([rebound.status, rebound.body.message], [403, 'the board answers only on the loopback address']);
+  assert.deepEqual([form.status, form.body.message], [415, 'the board takes a POST only as application/json']);
+  assert.deepEqual([elsewhere.status, elsewhere.body.message], [403, 'the board takes a POST only from its own page, not from http://uat.example']);
+  assert.deepEqual([notJson.status, notJson.body.message], [400, 'the body is not JSON']);
+  assert.deepEqual(readdirSync(target), [], 'nothing started');
 });
 
 test('board takes a port, and refuses one that is not a number', async (t) => {
@@ -262,4 +307,348 @@ test('when gh cannot list the issues, the board still serves the state, with no 
   assert.equal(status, 200);
   assert.deepEqual(body.batches.map((batch) => [batch.tracking, batch.uat]), [[null, '/uat <clone> --cases a']]);
   assert.match(body.issuesError, /gh auth login/);
+});
+
+// The runs the board starts: a board served from a throwaway kit whose main is
+// pushed to a bare origin, as the UAT queue's tests use, with the fake claude
+// replaying `script` and the fake gh on PATH.
+
+const pass = { verdict: 'Pass', line: 'The skill did what the case asked.', judge: [], findings: [] };
+const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'));
+const sameFolder = (a, b) => realpathSync.native(a) === realpathSync.native(b);
+const valueOf = (call, flag) => call.args[call.args.indexOf(flag) + 1];
+
+// The kit, its fakes and the board it serves. `script` gives the fake
+// claude's script from `held`, a file no one writes until the test does, for
+// a turn to wait for.
+async function kitBoard(t, cases, script) {
+  // The kit's temp folder goes last, once each run left alive when a test
+  // fails is killed: the hooks of a test run in the order they were added, so
+  // the folder's own would go first, with the launch records that name the
+  // runs, and a run left alive on Windows holds the board's output open, so
+  // the test file never exits.
+  const removals = [];
+  const kit = makeQueueKit({ after: (removal) => removals.push(removal) }, cases);
+  let board;
+  t.after(async () => {
+    try {
+      if (board) await stopBoard(board);
+      killRuns(kit.target);
+    } finally {
+      for (const removal of removals) await removeWhenFree(removal);
+    }
+  });
+  const held = join(kit.root, 'held');
+  const claude = fakeClaude(kit, script(held));
+  const { output, child } = await startBoardFrom(t, kit.script, kitEnv(kit, claude));
+  board = child;
+  return { kit, claude, held, url: output.url, board };
+}
+
+// Runs `removal`, a temp folder's, and runs it again while Windows still holds
+// the folder for a process that is ending there, such as a queue just
+// stopped, for up to ten tries.
+async function removeWhenFree(removal) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      removal();
+      return;
+    } catch (error) {
+      if (!['EBUSY', 'EPERM', 'ENOTEMPTY'].includes(error.code) || attempt === 10) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+  }
+}
+
+// The environment of a kit's board: its fakes, its clone and its UAT_TARGET.
+const kitEnv = (kit, claude) => ({ ...fakeGh(kit.root, [], claude.env).env, UAT_SOURCE: kit.source, UAT_TARGET: kit.target });
+
+// A POST of `body` as JSON to the board's `path`.
+async function post(url, path, body = {}) {
+  const response = await fetch(new URL(path, url), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(BOARD_WAIT) });
+  return { status: response.status, body: await response.json() };
+}
+
+const stateOf = async (url) => (await getJson(new URL('/api/state', url))).body;
+
+// Resolves once `ready()` holds, checking every 50 ms for up to a minute.
+async function until(ready, what) {
+  for (const started = Date.now(); !(await ready()); await new Promise((resolve) => setTimeout(resolve, 50))) {
+    if (Date.now() - started > 60_000) throw new Error(`timed out waiting for ${what}`);
+  }
+}
+
+// Resolves with the launch record of the run in `folder` once its process has
+// ended and the record says how.
+async function ended(folder) {
+  const file = join(folder, 'launch.json');
+  await until(() => existsSync(file) && readJson(file).endedAt !== undefined, `the end of the run in ${folder}`);
+  return readJson(file);
+}
+
+// Kills the process of each run, and of the queue, still alive in `target`.
+function killRuns(target) {
+  if (!existsSync(target)) return;
+  const records = readdirSync(target, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => join(target, entry.name, 'launch.json'))
+    .concat(join(target, 'queue.json'))
+    .filter((file) => existsSync(file));
+  for (const file of records) {
+    const { pid, endedAt } = readJson(file);
+    if (endedAt !== undefined || !Number.isInteger(pid)) continue;
+    if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore' });
+    else {
+      // The group a detached process leads, or else the process alone.
+      for (const each of [-pid, pid]) {
+        try {
+          process.kill(each, 'SIGKILL');
+          break;
+        } catch {
+          // Not a group, or already gone.
+        }
+      }
+    }
+  }
+}
+
+// Stops the board and resolves once it has exited, or at once if it already
+// had, as its exit event would then never come.
+function stopBoard(board) {
+  if (board.exitCode !== null || board.signalCode !== null) return Promise.resolve();
+  const exited = new Promise((resolve) => board.once('exit', resolve));
+  board.kill();
+  return withinBoardWait(exited, 'the board to exit once stopped');
+}
+
+test('a start launches one batch at main, as a detached unattended run in the queue\'s worktree with its log, and the run outlives the board', async (t) => {
+  const { kit, claude, url, board, held } = await kitBoard(t, [caseFile('a', { order: 1 }), caseFile('b', { order: 2, from: { case: 'a' } })], (hold) => ({
+    turns: [{ text: 'Done a.', waitFor: hold }, { text: 'Done b.' }],
+    judgements: [{ grade: pass }, { grade: pass }],
+  }));
+
+  const started = await post(url, '/api/start', { cases: 'a,b' });
+
+  assert.equal(started.status, 200, JSON.stringify(started.body));
+  const { status, run, folder, ref, commit } = started.body;
+  assert.deepEqual({ status, ref, commit }, { status: 'started', ref: 'main', commit: kit.originMain() });
+  assert.ok(sameFolder(dirname(folder), kit.target), 'a run folder of its own under UAT_TARGET');
+  assert.match(run, /^\d{8}-a$/);
+  await until(() => claude.sessions().length === 1, 'the case session of a');
+  const [underWay] = (await stateOf(url)).runs;
+  assert.deepEqual({ run: underWay.run, by: underWay.by, ref: underWay.ref, alive: underWay.alive }, { run, by: 'board', ref: 'main', alive: true });
+
+  await stopBoard(board);
+  writeFileSync(held, '');
+  const launched = await ended(folder);
+
+  assert.deepEqual({ by: launched.by, ref: launched.ref, commit: launched.commit, exit: launched.exit }, { by: 'board', ref: 'main', commit: kit.originMain(), exit: 0 });
+  assert.deepEqual(claude.sessions().map((call) => call.prompt), ['/a', '/b']);
+  const worktree = join(kit.target, 'worktree');
+  for (const call of claude.sessions()) assert.ok(sameFolder(valueOf(call, '--plugin-dir'), worktree), 'the kit under test is the queue\'s worktree');
+  assert.equal(git(worktree, 'rev-parse', 'HEAD'), kit.originMain());
+  assert.deepEqual(Object.values(readJson(join(folder, 'state.json')).results).map((result) => result.verdict), ['Pass', 'Pass']);
+  assert.ok(existsSync(join(folder, 'summary.md')), 'the run finished with its report');
+  assert.match(readFileSync(join(folder, 'run.log'), 'utf8'), /"status": "done"/);
+});
+
+test('a start at another ref runs the batch in the worktree brought to that ref, the state shows its ref, and a ref origin lacks is refused', async (t) => {
+  const { kit, claude, url, held } = await kitBoard(t, [caseFile('a', { order: 1 })], (hold) => ({
+    turns: [{ text: 'Done a.', waitFor: hold }],
+    judgements: [{ grade: pass }],
+  }));
+  // A ticket's branch, pushed before it merges, with its own version of the case.
+  git(kit.dir, 'switch', '-q', '-c', 'ticket');
+  writeFileSync(join(kit.dir, '.claude', 'skills', 'uat', 'cases', 'a.json'), JSON.stringify(caseFile('a', { order: 1, command: '/a-on-the-ticket' })));
+  git(kit.dir, 'commit', '-q', '-am', 'a case on the ticket');
+  git(kit.dir, 'push', '-q', 'origin', 'ticket');
+  const ticket = git(kit.dir, 'rev-parse', 'HEAD');
+
+  const missing = await post(url, '/api/start', { cases: 'a', ref: 'nowhere' });
+  const unknownCase = await post(url, '/api/start', { cases: 'a,zz', ref: 'ticket' });
+  const optionLike = await post(url, '/api/start', { cases: 'a', ref: '--upload-pack=evil' });
+
+  assert.equal(missing.status, 409, JSON.stringify(missing.body));
+  assert.match(missing.body.message, /origin has no ref nowhere, so no run started/);
+  assert.equal(unknownCase.status, 409, JSON.stringify(unknownCase.body));
+  assert.match(unknownCase.body.message, /no case zz at ticket/);
+  assert.equal(optionLike.status, 400, JSON.stringify(optionLike.body));
+  assert.deepEqual(readdirSync(kit.target).filter((name) => /^\d{8}-/.test(name)), [], 'no run folder for a refused start');
+
+  const started = await post(url, '/api/start', { cases: 'a', ref: 'ticket' });
+
+  assert.equal(started.status, 200, JSON.stringify(started.body));
+  assert.deepEqual([started.body.ref, started.body.commit], ['ticket', ticket]);
+  await until(() => claude.sessions().length === 1, 'the case session of a');
+  assert.deepEqual((await stateOf(url)).runs.map(({ run, ref }) => ({ run, ref })), [{ run: started.body.run, ref: 'ticket' }]);
+  assert.equal(git(join(kit.target, 'worktree'), 'rev-parse', 'HEAD'), ticket);
+  writeFileSync(held, '');
+  const launched = await ended(started.body.folder);
+
+  assert.deepEqual([launched.ref, launched.commit, launched.exit], ['ticket', ticket, 0]);
+  assert.deepEqual(claude.sessions().map((call) => call.prompt), ['/a-on-the-ticket']);
+});
+
+test('while an unattended run is under way, a start of a batch or of the queue is refused, naming that run, and a stop with no queue under way is refused', async (t) => {
+  const { kit, claude, url, held } = await kitBoard(t, [caseFile('a', { order: 1 }), caseFile('b', { order: 2 })], (hold) => ({
+    turns: [{ text: 'Done a.', waitFor: hold }, { text: 'Done b.' }],
+    judgements: [{ grade: pass }, { grade: pass }],
+  }));
+  const started = await post(url, '/api/start', { cases: 'a' });
+  assert.equal(started.status, 200, JSON.stringify(started.body));
+
+  const batch = await post(url, '/api/start', { cases: 'b' });
+  const queued = await post(url, '/api/queue');
+  const stop = await post(url, '/api/stop');
+
+  for (const refusal of [batch, queued]) {
+    assert.equal(refusal.status, 409, JSON.stringify(refusal.body));
+    assert.match(refusal.body.message, /another unattended run is under way/);
+    assert.ok(refusal.body.message.includes(started.body.folder), `names the run: ${refusal.body.message}`);
+    assert.match(refusal.body.message, /started by the board at main/);
+  }
+  assert.equal(stop.status, 409, JSON.stringify(stop.body));
+  assert.match(stop.body.message, /no UAT queue is under way/);
+  assert.equal(existsSync(join(kit.target, 'stop-request.json')), false);
+
+  await until(() => claude.sessions().length === 1, 'the case session of a');
+  writeFileSync(held, '');
+  await ended(started.body.folder);
+  assert.deepEqual(claude.sessions().map((call) => call.prompt), ['/a'], 'b never started');
+
+  // A review committed on the queue's branch and not pushed is never dropped.
+  const worktree = join(kit.target, 'worktree');
+  git(worktree, 'add', '-A');
+  git(worktree, 'commit', '-q', '-m', 'the review of the run');
+  const review = git(worktree, 'rev-parse', 'HEAD');
+  const unpushed = await post(url, '/api/start', { cases: 'b' });
+
+  assert.equal(unpushed.status, 409, JSON.stringify(unpushed.body));
+  assert.ok(unpushed.body.message.includes(`holds commit ${review}, which origin does not hold`), unpushed.body.message);
+  assert.equal(git(worktree, 'rev-parse', 'HEAD'), review);
+});
+
+test('the board starts the UAT queue with no cut-off, the state shows its run waiting for the five-hour window and until when, and a stop ends it after the current case', async (t) => {
+  // Over the threshold of 90 the fakes set, for an hour.
+  const { kit, claude, url, board } = await kitBoard(t, [caseFile('a', { order: 1 }), caseFile('b', { order: 2, from: { case: 'a' } })], () => ({
+    turns: [{ text: 'Done a.', rateLimit: { five_hour: { utilization: 0.95, resetsIn: 3600 } } }, { text: 'Done b.' }],
+    judgements: [{ grade: pass }, { grade: pass }],
+  }));
+
+  const started = await post(url, '/api/queue');
+
+  assert.equal(started.status, 200, JSON.stringify(started.body));
+  assert.equal(started.body.status, 'started');
+  let waiting;
+  await until(async () => {
+    [waiting] = (await stateOf(url)).runs.filter((run) => run.waiting !== null);
+    return waiting !== undefined;
+  }, 'the wait for the five-hour window');
+  const resetsAt = Date.parse(waiting.waiting.until);
+  // The fake rounds resetsAt up to its second, so it can lie up to a second
+  // past an hour from now.
+  assert.ok(resetsAt > Date.now() + 3000 * 1000 && resetsAt <= Date.now() + 3601 * 1000,`until the window resets, in about an hour: ${waiting.waiting.until}`);
+  assert.equal(waiting.waiting.what, 'before case b');
+  assert.deepEqual({ by: waiting.by, ref: waiting.ref, alive: waiting.alive }, { by: 'queue', ref: 'main', alive: true });
+  const { queue } = await stateOf(url);
+  assert.equal(queue.stopRequested, false);
+  // The queue outlives the board too.
+  await stopBoard(board);
+  const second = await startBoardFrom(t, kit.script, kitEnv(kit, claude));
+  const again = await post(second.output.url, '/api/queue');
+  assert.equal(again.status, 409, JSON.stringify(again.body));
+
+  const stop = await post(second.output.url, '/api/stop');
+
+  assert.equal(stop.status, 200, JSON.stringify(stop.body));
+  assert.equal((await stateOf(second.output.url)).queue.stopRequested, true);
+  await until(() => !existsSync(join(kit.target, 'queue.json')), 'the end of the queue');
+  assert.deepEqual(claude.sessions().map((call) => call.prompt), ['/a'], 'b never starts');
+  assert.match(readFileSync(join(kit.target, 'queue.log'), 'utf8'), /"status": "stop-requested"/);
+  const after = await stateOf(second.output.url);
+  assert.equal(after.queue, null);
+  assert.deepEqual(after.runs.map(({ run, alive, waiting: wait }) => ({ run, alive, waiting: wait })), [{ run: waiting.run, alive: false, waiting: null }]);
+});
+
+test('a stop asked for as soon as the board started the queue is for that queue, and its own log says so', async (t) => {
+  const { kit, claude, url } = await kitBoard(t, [caseFile('a', { order: 1 })], () => ({ turns: [{ text: 'Done a.' }], judgements: [{ grade: pass }] }));
+  // One left from an earlier queue stops none.
+  writeFileSync(join(kit.target, 'stop-request.json'), '{}');
+
+  const started = await post(url, '/api/queue');
+  const stop = await post(url, '/api/stop');
+
+  assert.equal(started.status, 200, JSON.stringify(started.body));
+  assert.equal(stop.status, 200, JSON.stringify(stop.body));
+  await until(() => !existsSync(join(kit.target, 'queue.json')), 'the end of the queue');
+  assert.deepEqual(claude.sessions(), [], 'no case starts');
+  const log = await getJson(new URL('/api/log?queue=yes', url));
+  assert.equal(log.status, 200, JSON.stringify(log.body));
+  assert.match(log.body.text, /"status": "stop-requested"/);
+});
+
+test('the state shows a run stopped at the weekly threshold or on a rate-limit error, where, until when, and how it resumes', async (t) => {
+  const { url } = await kitBoard(t, [caseFile('a', { order: 1 }), caseFile('b', { order: 2, from: { case: 'a' } }), caseFile('c', { order: 3 })], () => ({
+    turns: [
+      // Over the weekly threshold of 80 the fakes set, for a day.
+      { text: 'Done a.', rateLimit: { seven_day: { utilization: 0.85, resetsIn: 86400 } } },
+      { rateLimit: { status: 'rejected', five_hour: { utilization: 1, resetsIn: 600 } }, error: 'API Error: 429' },
+    ],
+    judgements: [{ grade: pass }],
+  }));
+
+  const weekly = await post(url, '/api/start', { cases: 'a,b' });
+  assert.equal(weekly.status, 200, JSON.stringify(weekly.body));
+  assert.equal((await ended(weekly.body.folder)).exit, 1);
+  const limited = await post(url, '/api/start', { cases: 'c' });
+  assert.equal(limited.status, 200, JSON.stringify(limited.body));
+  assert.equal((await ended(limited.body.folder)).exit, 1);
+  const { runs } = await stateOf(url);
+
+  const stoppedOf = (name) => runs.find((run) => run.run === name).stopped;
+  const resume = (folder) => ({ by: 'auto', line: `node .claude/skills/uat/scripts/run.mjs auto --run ${folder}` });
+  const { at: weekAt, resetsAt: weekResets, ...week } = stoppedOf(weekly.body.run);
+  assert.deepEqual(week, { reason: 'weekly', what: 'before case b', resume: resume(weekly.body.folder) });
+  assert.ok(Date.parse(weekAt) <= Date.now());
+  assert.ok(Date.parse(weekResets) > Date.now() + 86000 * 1000, `the week resets in about a day: ${weekResets}`);
+  const { at: limitAt, resetsAt: limitResets, ...limit } = stoppedOf(limited.body.run);
+  assert.deepEqual(limit, { reason: 'rate-limit', what: 'on turn 1 of c', resume: resume(limited.body.folder) });
+  assert.ok(Date.parse(limitAt) <= Date.now());
+  assert.ok(Date.parse(limitResets) > Date.now() + 500 * 1000, `the window it hit resets in about ten minutes: ${limitResets}`);
+  for (const run of runs) assert.equal(run.waiting, null);
+  // 0.85 or 85 % as a figure of its own, not the digits of a time such as 20.858Z.
+  assert.doesNotMatch(JSON.stringify(runs), /(?<![\d.])0\.85(?!\d)|(?<![\d.])85 ?%|utilization/, 'no quota figure in the state');
+});
+
+test('the log endpoint returns a run\'s log from where the last read ended, as it grows', async (t) => {
+  const { url, held, claude } = await kitBoard(t, [caseFile('a', { order: 1 }), caseFile('b', { order: 2, from: { case: 'a' } })], (hold) => ({
+    turns: [{ text: 'Done a.', rateLimit: { five_hour: { utilization: 0.95, resetsIn: 1 } } }, { text: 'Done b.', waitFor: hold }],
+    judgements: [{ grade: pass }, { grade: pass }],
+  }));
+  const started = await post(url, '/api/start', { cases: 'a,b' });
+  assert.equal(started.status, 200, JSON.stringify(started.body));
+  const log = (from) => getJson(new URL(`/api/log?run=${encodeURIComponent(started.body.run)}&from=${from}`, url));
+  await until(() => claude.sessions().length === 2, 'the case session of b');
+  const first = await log(0);
+
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  assert.match(first.body.text, /waiting until .* before case b/);
+  assert.equal(first.body.next, Buffer.byteLength(first.body.text));
+  writeFileSync(held, '');
+  await ended(started.body.folder);
+  const rest = await log(first.body.next);
+  const whole = await log(0);
+  const none = await log(whole.body.next);
+
+  assert.equal(rest.body.from, first.body.next);
+  assert.match(rest.body.text, /"status": "done"/);
+  assert.doesNotMatch(rest.body.text, /waiting until/, 'only what was written since');
+  assert.equal(whole.body.text, `${first.body.text}${rest.body.text}`);
+  assert.equal(none.body.text, '');
+  assert.equal(none.body.next, whole.body.next);
+
+  for (const run of ['nowhere', '..', 'worktree']) {
+    const refused = await getJson(new URL(`/api/log?run=${encodeURIComponent(run)}`, url));
+    assert.equal(refused.status, 404, `${run}: ${JSON.stringify(refused.body)}`);
+  }
 });

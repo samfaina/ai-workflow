@@ -35,9 +35,10 @@
 // over --max-five-hour waits until it resets, and the weekly window over
 // --max-weekly stops the run, as does a turn the rate limit refuses. Both
 // thresholds are required, from the flags or UAT_MAX_FIVE_HOUR and
-// UAT_MAX_WEEKLY, since no default is committed. A run it stops can be
-// resumed with `auto --run <dir>`: a step left without a result is reset and
-// run again from its restore point. Before each case it also stops, with no
+// UAT_MAX_WEEKLY, since no default is committed. The wait and the stop are
+// recorded in the run folder, in pause.json, for the UAT board to show. A run
+// it stops can be resumed with `auto --run <dir>`: a step left without a
+// result is reset and run again from its restore point. Before each case it also stops, with no
 // report, once the moment --until gives has come or the file --stop-file names
 // exists: the UAT queue's cut-off and its stop request (clock.mjs).
 
@@ -203,6 +204,18 @@ function runCleanup(uatCase, startedAt, where, next) {
 // auto prints.
 const WINDOW_LENGTH_MS = { five_hour: 5 * 3600_000, seven_day: 7 * 24 * 3600_000 };
 const QUOTA_FILE = 'quota.json';
+
+// The pause on the quota the run is in, in its run folder, for the UAT board
+// to show: while it waits for the five-hour window, `{ reason: 'five-hour',
+// until, what, pid }`, gone once the wait ends; once it stopped at the weekly
+// threshold or on a rate-limit error, `{ reason: 'weekly' | 'rate-limit',
+// resetsAt, what }`, gone once auto resumes the run. `what` says where, as
+// "before case b" or "on turn 2 of a", and `at` when. No utilization figure.
+export const PAUSE_FILE = 'pause.json';
+// The reasons of a pause that stopped the run, as against the five-hour wait.
+export const QUOTA_STOPS = ['weekly', 'rate-limit'];
+const recordPause = (runDir, pause) => writeJson(join(runDir, PAUSE_FILE), { ...pause, at: new Date().toISOString() });
+const clearPause = (runDir) => rmSync(join(runDir, PAUSE_FILE), { force: true });
 // The text of a turn the plan's limit refused, when no rejected reading says so.
 const RATE_LIMITED = /rate.?limit|usage limit|hit your limit/i;
 
@@ -274,14 +287,18 @@ function paceOnQuota(run, what, stopAt) {
   for (;;) {
     if (stopAt && stopReason(stopAt)) return;
     if (overThreshold(quota, 'seven_day')) {
+      const { resetsAt } = quota.reading.seven_day;
+      recordPause(runDir, { reason: 'weekly', resetsAt, what: `before ${what}` });
       throw new Refused(
-        `the weekly window is over the threshold --max-weekly sets, so the run stops before ${what}, to keep the quota for daily work. Run auto --run ${runDir} again once it resets at ${quota.reading.seven_day.resetsAt}, or with a higher --max-weekly: a step left without a result starts again from its restore point`,
+        `the weekly window is over the threshold --max-weekly sets, so the run stops before ${what}, to keep the quota for daily work. Run auto --run ${runDir} again once it resets at ${resetsAt}, or with a higher --max-weekly: a step left without a result starts again from its restore point`,
       );
     }
     if (!overThreshold(quota, 'five_hour')) return;
     const resets = quota.reading.five_hour.resetsAt;
     process.stderr.write(`auto: the five-hour window is over the threshold --max-five-hour sets: waiting until ${resets} before ${what}\n`);
+    recordPause(runDir, { reason: 'five-hour', until: resets, what: `before ${what}`, pid: process.pid });
     sleepUntil(Date.parse(resets) + RESET_MARGIN_MS, stopAt);
+    clearPause(runDir);
   }
 }
 
@@ -334,6 +351,16 @@ const sessionArgs = ({ mcpConfig, settings }) => [
   '--verbose',
 ];
 
+// When the limit a turn hit resets, by the reading after it: the latest reset
+// of a window it holds at its whole, or null when it holds none.
+const limitResets = (reading) =>
+  Object.keys(WINDOW_LENGTH_MS)
+    .map((name) => reading?.[name])
+    .filter((window) => window && window.utilization >= 1)
+    .map((window) => window.resetsAt)
+    .sort()
+    .at(-1) ?? null;
+
 // One turn of the case session: the prompt sent, and the turn's stream saved
 // in the step folder. The session id comes from the stream's init event. The
 // answering hook's decisions in the turn come back with it: the `answers`
@@ -363,6 +390,7 @@ function sessionTurn(step, prompt, sessionId) {
     // A turn the plan's rate limit refused stops the run like any other failure,
     // and on resume the run paces on the reading the refusal carried.
     const limited = rejected || (end?.is_error && RATE_LIMITED.test(why));
+    if (limited) recordPause(step.run.runDir, { reason: 'rate-limit', resetsAt: limitResets(reading), what: `on turn ${number} of ${step.id}` });
     const failed = limited ? "hit the plan's rate limit" : 'failed';
     const resume = limited ? 'it waits for the window to reset if its threshold says so, and restarts the step' : 'it restarts the step';
     throw new Refused(`${step.id}: the case session ${failed} on turn ${number}: ${why}. Run auto again: ${resume} from its restore point`);
@@ -855,6 +883,8 @@ export async function auto(options) {
     scratch: scratchRepo(begun.source),
     quota: { thresholds, reading: latestReading(runDir) },
   };
+  // A pause an earlier auto recorded is over: this one paces anew.
+  clearPause(runDir);
 
   let live = false;
   for (;;) {
