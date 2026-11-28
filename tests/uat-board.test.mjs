@@ -354,10 +354,14 @@ function killRuns(target) {
     if (endedAt !== undefined || !Number.isInteger(pid)) continue;
     if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore' });
     else {
-      try {
-        process.kill(-pid, 'SIGKILL');
-      } catch {
-        // Already gone.
+      // The group a detached process leads, or else the process alone.
+      for (const each of [-pid, pid]) {
+        try {
+          process.kill(each, 'SIGKILL');
+          break;
+        } catch {
+          // Not a group, or already gone.
+        }
       }
     }
   }
@@ -464,6 +468,17 @@ test('while an unattended run is under way, a start of a batch or of the queue i
   writeFileSync(held, '');
   await ended(started.body.folder);
   assert.deepEqual(claude.sessions().map((call) => call.prompt), ['/a'], 'b never started');
+
+  // A review committed on the queue's branch and not pushed is never dropped.
+  const worktree = join(kit.target, 'worktree');
+  git(worktree, 'add', '-A');
+  git(worktree, 'commit', '-q', '-m', 'the review of the run');
+  const review = git(worktree, 'rev-parse', 'HEAD');
+  const unpushed = await post(url, '/api/start', { cases: 'b' });
+
+  assert.equal(unpushed.status, 409, JSON.stringify(unpushed.body));
+  assert.ok(unpushed.body.message.includes(`holds commit ${review}, which origin does not hold`), unpushed.body.message);
+  assert.equal(git(worktree, 'rev-parse', 'HEAD'), review);
 });
 
 test('the board starts the UAT queue with no cut-off, the state shows its run waiting for the five-hour window and until when, and a stop ends it after the current case', async (t) => {
@@ -504,6 +519,23 @@ test('the board starts the UAT queue with no cut-off, the state shows its run wa
   const after = await stateOf(second.output.url);
   assert.equal(after.queue, null);
   assert.deepEqual(after.runs.map(({ run, alive, waiting: wait }) => ({ run, alive, waiting: wait })), [{ run: waiting.run, alive: false, waiting: null }]);
+});
+
+test('a stop asked for as soon as the board started the queue is for that queue, and its own log says so', async (t) => {
+  const { kit, claude, url } = await kitBoard(t, [caseFile('a', { order: 1 })], () => ({ turns: [{ text: 'Done a.' }], judgements: [{ grade: pass }] }));
+  // One left from an earlier queue stops none.
+  writeFileSync(join(kit.target, 'stop-request.json'), '{}');
+
+  const started = await post(url, '/api/queue');
+  const stop = await post(url, '/api/stop');
+
+  assert.equal(started.status, 200, JSON.stringify(started.body));
+  assert.equal(stop.status, 200, JSON.stringify(stop.body));
+  await until(() => !existsSync(join(kit.target, 'queue.json')), 'the end of the queue');
+  assert.deepEqual(claude.sessions(), [], 'no case starts');
+  const log = await getJson(new URL('/api/log?queue=yes', url));
+  assert.equal(log.status, 200, JSON.stringify(log.body));
+  assert.match(log.body.text, /"status": "stop-requested"/);
 });
 
 test('the state shows a run stopped at the weekly threshold or on a rate-limit error, where, until when, and how it resumes', async (t) => {

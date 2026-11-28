@@ -153,6 +153,7 @@ function actionButton(label, action, describe) {
 // The ref typed for each batch, by its --cases list, kept across a refresh.
 const refs = new Map();
 
+// A batch's field for the ref to run it at, and the button that starts it there.
 function startLine(run) {
   const input = el('input', { type: 'text', size: '18', value: refs.get(run.paste) ?? 'main', 'aria-label': 'The ref to run the batch at', 'data-ref-of': run.paste });
   input.addEventListener('input', () => refs.set(run.paste, input.value));
@@ -161,42 +162,50 @@ function startLine(run) {
   return el('div', { class: 'actions' }, el('label', {}, 'Run it unattended at ', input), actionButton('Start this batch', start, started));
 }
 
-function queueCard(queue) {
+// The UAT queue: the button that starts it, or while it is under way, the one
+// that asks it to stop, and the queue's own log once the board started one.
+function queueCard({ queue, queueLog }) {
   const stop = () => call('stop', { body: {} });
   const start = () => call('queue', { body: {} });
+  const log = queueLog ? logView(QUEUE_LOG, 'The queue\'s own log') : null;
   if (queue) {
     return el('div', { class: 'card' },
       el('h3', {}, 'The UAT queue is under way'),
-      el('p', { class: 'muted' }, `Since ${time(queue.startedAt)}, process ${queue.pid}. Its own output goes to ${queue.log}.`),
+      el('p', { class: 'muted' }, `Since ${time(queue.startedAt)}, process ${queue.pid}.`),
       queue.stopRequested
         ? el('p', {}, 'A stop request waits for it: the case under way finishes, and the queue starts no other.')
         : el('div', { class: 'actions' }, actionButton('Stop after the current case', stop, (answer) => `Stop requested: ${answer.message}.`)),
+      log,
     );
   }
   return el('div', { class: 'card' },
     el('h3', {}, 'The UAT queue'),
     el('p', { class: 'muted' }, 'Runs every due batch in run order, one after another, from its own worktree at origin/main, with no cut-off when it starts from here.'),
     el('div', { class: 'actions' }, actionButton('Start the UAT queue', start, (answer) => `The UAT queue started, process ${answer.pid}. Its own output goes to ${answer.log}.`)),
+    log,
   );
 }
 
-// Each run's log as the page has read it, by run folder name: its text, the
+// Each log as the page has read it: a run's by its run folder name, which
+// holds no colon, and the queue's own as QUEUE_LOG. Each holds its text, the
 // byte the next read starts from, and whether it is shown.
 const logs = new Map();
+const QUEUE_LOG = 'queue:';
 
-function logOf(name) {
-  if (!logs.has(name)) logs.set(name, { text: '', next: 0, open: false, reading: false });
-  return logs.get(name);
+// The log `key`, as the page holds it, and the query that reads it.
+function logOf(key) {
+  if (!logs.has(key)) logs.set(key, { text: '', next: 0, open: false, reading: false, query: key === QUEUE_LOG ? { queue: 'yes' } : { run: key } });
+  return logs.get(key);
 }
 
-// Reads what the run's log gained since the last read, and shows it.
-async function followLog(name) {
-  const log = logOf(name);
+// Reads what the log `key` gained since the last read, and shows it.
+async function followLog(key) {
+  const log = logOf(key);
   if (log.reading) return;
   log.reading = true;
   try {
     for (;;) {
-      const read = await call('log', { query: { run: name, from: String(log.next) } });
+      const read = await call('log', { query: { ...log.query, from: String(log.next) } });
       if (read.from < log.next) log.text = '';
       log.text = `${log.text}${read.text}`.slice(-LOG_KEPT);
       log.next = read.next;
@@ -206,32 +215,38 @@ async function followLog(name) {
     log.text = `${log.text}\n[the log could not be read: ${error.message}]\n`;
   }
   log.reading = false;
-  const shown = document.querySelector(`pre[data-log-of="${CSS.escape(name)}"]`);
+  const shown = document.querySelector(`pre[data-log-of="${CSS.escape(key)}"]`);
   if (shown) shown.textContent = log.text;
 }
 
-function logView(run) {
-  const log = logOf(run.run);
-  const details = el('details', { 'data-keep': 'log' }, el('summary', {}, 'Log'), el('pre', { class: 'log', 'data-log-of': run.run }, log.text));
+// The log `key`, folded away until the person opens it, then followed.
+function logView(key, label = 'Log') {
+  const log = logOf(key);
+  const details = el('details', { 'data-keep': 'log' }, el('summary', {}, label), el('pre', { class: 'log', 'data-log-of': key }, log.text));
   details.open = log.open;
   details.addEventListener('toggle', () => {
     log.open = details.open;
-    if (details.open) followLog(run.run);
+    if (details.open) followLog(key);
   });
   return details;
 }
 
+// The ref of a run started at one other than main, or null.
+const offMain = (run) => (run.ref && run.ref !== 'main' ? run.ref : null);
+
 // Who started the run, and at what ref when it is not main.
 function startedBy(run) {
   if (!run.by) return '';
-  return run.ref && run.ref !== 'main' ? `, by the ${run.by} at ${run.ref}` : `, by the ${run.by}`;
+  return offMain(run) ? `, by the ${run.by} at ${run.ref}` : `, by the ${run.by}`;
 }
 
+// What the page says of a run stopped on the quota, by the reason it stopped.
 const STOPPED = {
   weekly: (stopped) => `It stopped ${stopped.what}, at the weekly threshold, to keep the quota for daily work${stopped.resetsAt ? `. The week resets at ${time(stopped.resetsAt)}` : ''}.`,
   'rate-limit': (stopped) => `It stopped ${stopped.what}, on a rate-limit error${stopped.resetsAt ? `. The window it hit resets at ${time(stopped.resetsAt)}` : ''}.`,
 };
 
+// The run's pause on the quota, if any: its wait, or its stop and how it resumes.
 function pauseItems(run) {
   const items = [];
   if (run.waiting) items.push(el('li', { class: 'notice' }, `Waiting for the five-hour window to reset, until ${time(run.waiting.until)}, ${run.waiting.what}.`));
@@ -268,10 +283,10 @@ function runCard(run, index, { batch }) {
 
 function runUnderWay(run) {
   const done = run.verdicts.length;
-  const offMain = run.ref && run.ref !== 'main' ? [' at ', el('span', { class: 'ref' }, run.ref)] : [];
+  const atRef = offMain(run) ? [' at ', el('span', { class: 'ref' }, run.ref)] : [];
   const liveness = run.by === null ? null : el('li', {}, run.alive ? 'Its process is running.' : 'No process runs it now: it is left under way, without its report.');
   return el('div', { class: 'card' },
-    el('h3', {}, el('code', {}, run.run), offMain, ` — ${done} of ${run.cases} cases done`),
+    el('h3', {}, el('code', {}, run.run), atRef, ` — ${done} of ${run.cases} cases done`),
     el('p', { class: 'muted' }, `${run.folder}, started ${run.createdAt}${startedBy(run)}`),
     el('ul', {},
       liveness,
@@ -284,7 +299,7 @@ function runUnderWay(run) {
       )))),
       el('li', {}, run.left.length === 0 ? 'No case left after it.' : `Left: ${run.left.join(', ')}`),
     ),
-    logView(run),
+    logView(run.run),
   );
 }
 
@@ -302,7 +317,7 @@ function render(state) {
       gate,
     ),
     state.issuesError ? el('div', { class: 'card notice' }, 'Tracking issues were not looked up: ', el('code', {}, state.issuesError)) : null,
-    queueCard(state.queue),
+    queueCard(state),
     el('h2', {}, 'Runs under way'),
     state.runs.length === 0 ? el('p', { class: 'muted' }, 'No run is under way in UAT_TARGET.') : state.runs.map(runUnderWay),
     el('h2', {}, 'UAT batches'),
@@ -345,7 +360,7 @@ async function refresh() {
       input?.focus();
       input?.setSelectionRange(focused.start, focused.end);
     }
-    for (const run of state.runs) if (logOf(run.run).open) followLog(run.run);
+    for (const key of [...state.runs.map((run) => run.run), ...(state.queueLog ? [QUEUE_LOG] : [])]) if (logOf(key).open) followLog(key);
     meta.textContent = `Built from commit ${state.commit}. Read at ${new Date().toLocaleTimeString()}, every ${REFRESH_MS / 1000} seconds.`;
     meta.classList.remove('error');
   } catch (error) {

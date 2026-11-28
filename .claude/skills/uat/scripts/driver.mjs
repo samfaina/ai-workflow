@@ -212,6 +212,8 @@ const QUOTA_FILE = 'quota.json';
 // resetsAt, what }`, gone once auto resumes the run. `what` says where, as
 // "before case b" or "on turn 2 of a", and `at` when. No utilization figure.
 export const PAUSE_FILE = 'pause.json';
+// The reasons of a pause that stopped the run, as against the five-hour wait.
+export const QUOTA_STOPS = ['weekly', 'rate-limit'];
 const recordPause = (runDir, pause) => writeJson(join(runDir, PAUSE_FILE), { ...pause, at: new Date().toISOString() });
 const clearPause = (runDir) => rmSync(join(runDir, PAUSE_FILE), { force: true });
 // The text of a turn the plan's limit refused, when no rejected reading says so.

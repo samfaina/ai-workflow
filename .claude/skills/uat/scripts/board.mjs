@@ -35,6 +35,7 @@ export function refused(status, message) {
   return Object.assign(new Refused(message), { status });
 }
 
+// Sends `body` as `type` with `status`, never cached nor sniffed as another type.
 function send(response, status, type, body) {
   response.writeHead(status, { 'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
   response.end(body);
@@ -42,7 +43,8 @@ function send(response, status, type, body) {
 
 const sendJson = (response, status, value) => send(response, status, 'application/json; charset=utf-8', `${JSON.stringify(value)}\n`);
 
-const loopbackOrigins = (port) => [`${HOST}:${port}`, `localhost:${port}`];
+// The Host headers the board answers to, on its port `port`.
+const loopbackHosts = (port) => [`${HOST}:${port}`, `localhost:${port}`];
 
 // The body of a POST, as a JSON object.
 function readBody(request) {
@@ -75,7 +77,7 @@ function postRefusal(request, port) {
   const type = (request.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
   if (type !== 'application/json') return refused(415, 'the board takes a POST only as application/json');
   const origin = request.headers.origin;
-  if (origin !== undefined && !loopbackOrigins(port).map((host) => `http://${host}`).includes(origin)) {
+  if (origin !== undefined && !loopbackHosts(port).map((host) => `http://${host}`).includes(origin)) {
     return refused(403, `the board takes a POST only from its own page, not from ${origin}`);
   }
   return null;
@@ -86,8 +88,8 @@ function postRefusal(request, port) {
 export function serveBoard({ port, endpoints }) {
   const server = createServer(async (request, response) => {
     const { pathname, searchParams } = new URL(request.url ?? '/', `http://${HOST}`);
-    const { port: own } = server.address();
-    if (!loopbackOrigins(own).includes(request.headers.host ?? '')) return sendJson(response, 403, { status: 'refused', message: 'the board answers only on the loopback address' });
+    const { port: boardPort } = server.address();
+    if (!loopbackHosts(boardPort).includes(request.headers.host ?? '')) return sendJson(response, 403, { status: 'refused', message: 'the board answers only on the loopback address' });
     if (pathname === '/') {
       if (request.method !== 'GET') return sendJson(response, 405, { status: 'refused', message: `the board takes no ${request.method} /` });
       return send(response, 200, 'text/html; charset=utf-8', readFileSync(page));
@@ -98,7 +100,7 @@ export function serveBoard({ port, endpoints }) {
     try {
       let input = Object.fromEntries(searchParams);
       if (request.method === 'POST') {
-        const refusal = postRefusal(request, own);
+        const refusal = postRefusal(request, boardPort);
         if (refusal) throw refusal;
         input = await readBody(request);
       }
