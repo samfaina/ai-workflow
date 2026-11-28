@@ -12,11 +12,12 @@
 //   node run.mjs drift  --run <dir> --when <question> --intent <answer> --reason <why>
 //   node run.mjs report --run <dir> [--issue <n>]
 //   node run.mjs clean  --run <dir>
-//   node run.mjs due    [--cases-dir <dir>] [--release]
+//   node run.mjs retry  --run <dir>
+//   node run.mjs due   [--cases-dir <dir>] [--release]
 //   node run.mjs status [--cases-dir <dir>] [--issues <file>] [--json]
-//   node run.mjs auto   --run <dir> [--source <repo>] [--cases a,b] [--cases-dir <dir>] [--judge-model <m>] [--max-five-hour <pct>] [--max-weekly <pct>]
+//   node run.mjs auto   --run <dir> [--source <repo>] [--cases a,b] [--cases-dir <dir>] [--judge-model <m>] [--max-five-hour <pct>] [--max-weekly <pct>] [--until <time>] [--stop-file <file>]
 //   node run.mjs board  [--cases-dir <dir>] [--port <n>]
-//   node run.mjs queue  [--source <repo>] [--max-five-hour <pct>] [--max-weekly <pct>]
+//   node run.mjs queue  [--source <repo>] [--max-five-hour <pct>] [--max-weekly <pct>] [--cut-off <hh:mm>]
 //
 // Each command takes only the options on its line, and any other option is a
 // usage error that names it. These lines copy the usage lines of COMMANDS,
@@ -40,8 +41,14 @@
 // queue is the UAT queue: it runs every due batch, in the order status gives,
 // as an unattended run with the auto of its own worktree at origin/main
 // (<UAT_TARGET>/worktree), each in a run folder of its own under UAT_TARGET
-// with its log. It refuses while another unattended run it started is under
-// way, or while an unreviewed run exists. It needs no --run either.
+// with its log, after resuming each run it cut short. It refuses while another
+// unattended run it started is under way, or while an unreviewed run exists.
+// It passes over a batch whose last run did not pass until that run is
+// retried (retry) or one of its cases changes, and it starts no new case past
+// --cut-off or while a stop request exists. It needs no --run either.
+//
+// retry records, in a finished run's folder, that its batch is to run again
+// though its last run did not pass.
 //
 // Everything lives in the run folder, outside this repo, except what a run
 // changes in the case files (drift) and the UAT ledger, `ledger.json` beside
@@ -57,6 +64,7 @@ import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { serveBoard } from './board.mjs';
+import { CUT_OFF, cutOffAt, stopReason } from './clock.mjs';
 import { auto, needsGitHub, requirePwsh, thresholdsOf } from './driver.mjs';
 import { fingerprint, fixtureFile, skillFolderOf } from './fingerprint.mjs';
 import { logFolder } from './log-folder.mjs';
@@ -679,7 +687,10 @@ const AUTO_LINE = 'node .claude/skills/uat/scripts/run.mjs auto --run <run> --so
 //   that did not pass, its last run; for an assisted run, why it needs a
 //   person), the cases it runs too for the restore points they start from,
 //   its --cases list and the line that starts it. A batch says too whether it
-//   needs UAT_GH_TOKEN.
+//   needs UAT_GH_TOKEN, and as failedRun, its last run when that run did not
+//   pass and none of the cases it ran has changed since (its date, its issue
+//   and the cases that did not pass), or null: the UAT queue passes over such
+//   a batch until that run is retried.
 // - passed: each case with a Pass for what it holds now, with that run.
 function uatState(casesDir, { release = null, issues = null } = {}) {
   const releaseDate = release?.date ?? null;
@@ -724,10 +735,25 @@ function uatState(casesDir, { release = null, issues = null } = {}) {
   const inRunOrder = (list) => [...list].sort((a, b) => orderOf(a) - orderOf(b));
   // A case that continues a case no file holds has nothing of it to reach GitHub with.
   const needsToken = (batch) => batch.cases.some((id) => needsGitHub((caseId) => byId.get(caseId) ?? { id: caseId }, byId.get(id)));
+  // The batch's last run, when it did not pass and the fingerprint of each
+  // case it ran is still the one its ledger entry holds: the latest run that
+  // left a due case of the batch not passed, the cases of the batch whose
+  // entries it left being the ones it ran. A commit to main alone changes no
+  // fingerprint, so it leaves the run as it is.
+  const failedRun = (batch) => {
+    const notPassed = batch.due.filter((id) => reasonOf(id) === 'not-passed');
+    if (notPassed.length === 0) return null;
+    const date = notPassed.map((id) => ledger[id].date).reduce((latest, at) => (Date.parse(at) > Date.parse(latest) ? at : latest));
+    const ran = batch.cases.filter((id) => ledger[id]?.date === date);
+    if (ran.some((id) => ledger[id].fingerprint !== fingerprint(casesDir, id))) return null;
+    const failed = ran.filter((id) => ledger[id].verdict !== 'Pass');
+    return { ...ledgerRun(ledger[failed[0]]), cases: failed };
+  };
   const batches = inRunOrder(batchesOf(chains, dueCases.filter((uatCase) => !assistedOn(uatCase)))).map((batch) => ({
     ...runFields(batch, AUTO_LINE),
     due: batch.due.map(dueEntry),
     needsToken: needsToken(batch),
+    failedRun: failedRun(batch),
   }));
   const assisted = inRunOrder(batchesOf(chains, dueCases.filter(assistedOn))).map((group) => ({
     ...runFields(group, '/uat <clone>'),
@@ -997,6 +1023,24 @@ function clean(options) {
   print({ status: 'cleaned', run: runDir });
 }
 
+// A retry of a finished run that did not pass, recorded in its run folder,
+// outside the repo as the run folder is: the UAT queue passes over a batch
+// whose last run did not pass until that run is retried, or until the
+// fingerprint of one of the cases it ran changes. It applies to that run
+// alone, so a retry whose run fails again needs a retry of its own.
+const RETRY_FILE = 'retry.json';
+function retry(options) {
+  const runDir = resolve(options.run);
+  const state = loadState(runDir);
+  if (!existsSync(paths(runDir).summary)) {
+    throw new Refused(`the run in ${runDir} has not finished, as its report has not run: the queue resumes it, so it needs no retry`);
+  }
+  const notPassed = state.cases.filter((id) => state.results[id] && state.results[id].verdict !== 'Pass' && state.results[id].verdict !== SKIPPED);
+  if (notPassed.length === 0) throw new Refused(`every case the run in ${runDir} ran passed: there is nothing to retry`);
+  writeJson(join(runDir, RETRY_FILE), { at: new Date().toISOString() });
+  print({ status: 'retried', run: runDir, cases: notPassed });
+}
+
 // What the UAT queue keeps under UAT_TARGET: its worktree, on its branch, and
 // in each run folder it starts, the record of how that run was started and its
 // log.
@@ -1005,6 +1049,9 @@ const QUEUE_BRANCH = 'uat/queue';
 const QUEUE_FILE = 'queue.json';
 const LAUNCH_FILE = 'launch.json';
 const LOG_FILE = 'run.log';
+// The stop request: while it exists in UAT_TARGET, the queue under way starts
+// no new case. The board writes it.
+const STOP_FILE = 'stop-request.json';
 
 // The commit of origin/main, fetched into this checkout's repo.
 function fetchMain() {
@@ -1150,13 +1197,73 @@ function launchAuto({ script, cwd, folder, args, by, ref, commit }) {
   });
 }
 
-// The UAT queue: runs every due batch, in the order `status` gives, one after
-// another as unattended runs, each in a run folder of its own under
-// UAT_TARGET, from the queue's worktree at origin/main. It passes the quota
-// thresholds on to each run and stops at the first run that does not finish.
+// Each run the queue cut short among the run folders in `target`, oldest
+// first: a run launched at main whose report has not run and that has a case
+// left, as a cut-off, a stop request, the weekly threshold or a crash leaves
+// it. It is not an unreviewed run, and the next queue resumes it from its
+// restore point before it starts another batch. (The queue refuses to start
+// while a launched run is alive, so none of these is.)
+function interruptedRuns(target) {
+  return runFolders(target)
+    .flatMap((folder) => {
+      const launched = readJsonOrNull(join(folder, LAUNCH_FILE));
+      const state = readJsonOrNull(paths(folder).state);
+      if (launched?.ref !== 'main' || existsSync(paths(folder).summary) || !Array.isArray(state?.cases) || !state.results) return [];
+      return state.cases.some((id) => !state.results[id]) ? [{ folder, cases: state.cases, createdAt: state.createdAt }] : [];
+    })
+    .sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1));
+}
+
+// The run folder in `target` of the run dated `date`, as the ledger dates its
+// entries, or null when it is not there.
+function runFolderDated(target, date) {
+  return runFolders(target).find((folder) => readJsonOrNull(paths(folder).state)?.createdAt === date) ?? null;
+}
+
+// Each run of `state`, as `status --json` prints it in the queue's worktree,
+// that the queue passes over, with why: a batch whose last run did not pass,
+// unless that run was retried, then each assisted run, which only runs with a
+// person. `script` is the run.mjs whose retry line it gives.
+function passOver(target, script, state) {
+  const failed = state.batches.flatMap((batch) => {
+    const run = batch.failedRun;
+    if (!run) return [];
+    const folder = runFolderDated(target, run.date);
+    if (folder && existsSync(join(folder, RETRY_FILE))) return [];
+    const reported = run.issue === undefined ? '' : `, reported in #${run.issue}`;
+    const how = folder
+      ? `retry it with \`node ${script} retry --run ${folder}\`, or change one of its cases`
+      : `its run folder is not in ${target}, so change one of its cases to run it again`;
+    const why = `its last run, on ${run.date}${reported}, did not pass (${run.cases.join(', ')}), and none of the cases it ran has changed since: ${how}`;
+    return [{ cases: batch.cases, paste: batch.paste, reason: 'failed', lastRun: { ...run, folder }, why }];
+  });
+  const assisted = state.assisted.map((group) => ({
+    cases: group.cases,
+    paste: group.paste,
+    reason: 'assisted',
+    why: `it only runs with a person, through /uat: ${group.due.map((entry) => `${entry.case}, ${entry.assisted}`).join('; ')}`,
+  }));
+  return [...failed, ...assisted];
+}
+
+// Why the queue starts no new case, for its output.
+const STOP_REASONS = {
+  'cut-off': 'its cut-off has passed',
+  'stop-requested': 'a stop request asked it to stop after the current case',
+};
+
+// The UAT queue: resumes each run it cut short, then runs every due batch, in
+// the order `status` gives, one after another as unattended runs, each in a
+// run folder of its own under UAT_TARGET, from the queue's worktree at
+// origin/main. It passes the quota thresholds on to each run and stops at the
+// first run that does not finish. Before each case, in each run, it starts no
+// new case once its cut-off has passed or a stop request exists, the file
+// stop-request.json in UAT_TARGET, and leaves the run under way to resume.
 // It never calls gh, so it never writes to the tracker.
 async function queue(options) {
   const thresholds = thresholdsOf(options, 'queue');
+  const cutOff = options['cut-off'];
+  if (cutOff !== undefined && !CUT_OFF.test(cutOff)) usage(`queue --cut-off takes a time of day as hh:mm, such as 06:00, not ${cutOff}`);
   if (!options.source) usage('queue needs --source <repo>, or the UAT_SOURCE environment variable');
   if (!process.env.UAT_TARGET) usage('queue needs the UAT_TARGET environment variable: its run folders and its worktree go there');
   const target = resolve(process.env.UAT_TARGET);
@@ -1166,16 +1273,22 @@ async function queue(options) {
     throw new Refused(`another unattended run is under way in ${underWay.folder}, started by the ${underWay.by} at ${underWay.ref} (process ${underWay.pid}): two UAT drivers never share the worktree or the quota, so run queue again once it ends`);
   }
   const release = holdTarget(target);
+  // A stop request is for the queue under way, so one left from before stops
+  // no new queue, and one that was honoured goes with the queue.
+  const stopFile = join(target, STOP_FILE);
+  rmSync(stopFile, { force: true });
   try {
-    return await runQueue(target, options, thresholds);
+    return await runQueue(target, options, thresholds, { until: cutOff === undefined ? undefined : cutOffAt(cutOff), stopFile });
   } finally {
+    rmSync(stopFile, { force: true });
     release();
   }
 }
 
 // The queue once it holds `target`: the unreviewed-run refusal, the worktree,
-// and each due batch's run.
-async function runQueue(target, options, thresholds) {
+// each interrupted run's resume and each due batch's run, until `stopAt`, the
+// cut-off and the stop request, stops it.
+async function runQueue(target, options, thresholds, stopAt) {
   const commit = fetchMain();
   const unreviewed = unreviewedRuns(target, ledgerAt(commit));
   if (unreviewed.length > 0) {
@@ -1184,24 +1297,56 @@ async function runQueue(target, options, thresholds) {
   }
   const worktree = queueWorktree(target, commit);
   const script = join(worktree, relative(kitRoot, fileURLToPath(import.meta.url)));
+  const args = [
+    '--max-five-hour', String(thresholds.five_hour),
+    '--max-weekly', String(thresholds.seven_day),
+    '--stop-file', stopAt.stopFile,
+    ...(stopAt.until === undefined ? [] : ['--until', new Date(stopAt.until).toISOString()]),
+  ];
+  const runs = [];
+  const passedOver = [];
+  const outcome = (status, extra = {}) => ({ status, worktree, branch: QUEUE_BRANCH, commit, runs, passedOver, ...extra });
+  // What the queue prints when it is to start no new case, or null.
+  const stopped = () => {
+    const reason = stopReason(stopAt);
+    if (reason === null) return null;
+    const last = runs.at(-1);
+    const left = last && !existsSync(paths(last.folder).summary) ? `: the run in ${last.folder} is left under way, and the next queue resumes it first` : '';
+    return outcome(reason, { message: `${STOP_REASONS[reason]}, so the queue starts no new case${left}` });
+  };
+  // Runs `auto` in `folder`, and returns what the queue prints when the run
+  // did not finish, or null.
+  const launch = async ({ folder, cases, extra, resumed }) => {
+    const log = join(folder, LOG_FILE);
+    process.stderr.write(`queue: ${resumed ? 'resumes' : 'runs'} --cases ${cases.join(',')} in ${folder}\n`);
+    const exit = await launchAuto({ script, cwd: worktree, folder, args: [...args, ...extra], by: 'queue', ref: 'main', commit });
+    runs.push({ folder, cases, log, exit, resumed });
+    if (exit === 0 && existsSync(paths(folder).summary)) return null;
+    if (exit === 0) return stopped() ?? outcome('stopped', { message: `the run in ${folder} stopped under way, and its log, ${log}, says why: the next queue resumes it` });
+    process.exitCode = EXIT_REFUSED;
+    const message = `the run in ${folder} did not finish (auto exited ${exit}), so the queue stops before the next batch: its log, ${log}, says why. Once that is fixed, run queue again, which resumes it first`;
+    return outcome('stopped', { message });
+  };
+
+  for (const { folder, cases } of interruptedRuns(target)) {
+    const ended = stopped() ?? (await launch({ folder, cases, extra: [], resumed: true }));
+    if (ended) return print(ended);
+  }
   const listed = spawnSync(process.execPath, [script, 'status', '--json'], { cwd: worktree, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
   if (listed.status !== 0) {
     throw new Refused(`status failed in the queue's worktree ${worktree}, so no batch ran: ${(listed.stdout || listed.stderr).trim()}. Fix what it names on main, then run queue again`);
   }
-  const args = ['--source', resolve(options.source), '--max-five-hour', String(thresholds.five_hour), '--max-weekly', String(thresholds.seven_day)];
-  const runs = [];
-  const outcome = (status, extra = {}) => ({ status, worktree, branch: QUEUE_BRANCH, commit, runs, ...extra });
-  for (const batch of JSON.parse(listed.stdout).batches) {
-    const folder = newRunFolder(target, batch);
-    const log = join(folder, LOG_FILE);
-    process.stderr.write(`queue: ${batch.paste} in ${folder}\n`);
-    const exit = await launchAuto({ script, cwd: worktree, folder, args: [...args, '--cases', batch.cases.join(',')], by: 'queue', ref: 'main', commit });
-    runs.push({ folder, cases: batch.cases, log, exit });
-    if (exit !== 0) {
-      process.exitCode = EXIT_REFUSED;
-      const message = `the run in ${folder} did not finish (auto exited ${exit}), so the queue stops before the next batch: its log, ${log}, says why. Once that is fixed, resume it with \`node ${script} auto --run ${folder}\`, or run queue again`;
-      return print(outcome('stopped', { message }));
+  const state = JSON.parse(listed.stdout);
+  passedOver.push(...passOver(target, script, state));
+  for (const entry of passedOver) process.stderr.write(`queue: passes over ${entry.paste}: ${entry.why}\n`);
+  const passed = new Set(passedOver.map((entry) => entry.paste));
+  for (const batch of state.batches.filter((each) => !passed.has(each.paste))) {
+    let ended = stopped();
+    if (ended === null) {
+      const folder = newRunFolder(target, batch);
+      ended = await launch({ folder, cases: batch.cases, extra: ['--source', resolve(options.source), '--cases', batch.cases.join(',')], resumed: false });
     }
+    if (ended) return print(ended);
   }
   print(outcome('done'));
 }
@@ -1225,11 +1370,12 @@ const COMMANDS = {
   drift: { action: drift, usage: '--run <dir> --when <question> --intent <answer> --reason <why>' },
   report: { action: report, usage: '--run <dir> [--issue <n>]' },
   clean: { action: clean, usage: '--run <dir>' },
+  retry: { action: retry, usage: '--run <dir>' },
   due: { action: due, usage: '[--cases-dir <dir>] [--release]' },
   status: { action: status, usage: '[--cases-dir <dir>] [--issues <file>] [--json]' },
-  auto: { action: async (options) => print(await auto(options)), usage: '--run <dir> [--source <repo>] [--cases a,b] [--cases-dir <dir>] [--judge-model <m>] [--max-five-hour <pct>] [--max-weekly <pct>]' },
+  auto: { action: async (options) => print(await auto(options)), usage: '--run <dir> [--source <repo>] [--cases a,b] [--cases-dir <dir>] [--judge-model <m>] [--max-five-hour <pct>] [--max-weekly <pct>] [--until <time>] [--stop-file <file>]' },
   board: { action: board, usage: '[--cases-dir <dir>] [--port <n>]' },
-  queue: { action: queue, usage: '[--source <repo>] [--max-five-hour <pct>] [--max-weekly <pct>]' },
+  queue: { action: queue, usage: '[--source <repo>] [--max-five-hour <pct>] [--max-weekly <pct>] [--cut-off <hh:mm>]' },
 };
 // The commands that read no run folder of their own.
 const NO_RUN = ['due', 'status', 'board', 'queue'];

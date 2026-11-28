@@ -799,6 +799,29 @@ test('report refuses an issue that is not a number', (t) => {
   assert.equal(existsSync(run.ledgerFile), false);
 });
 
+test('retry records a retry in the folder of a finished run that did not pass, and refuses a run under way or one that passed', (t) => {
+  const failed = makeRun(t, [caseFile('a'), caseFile('b')]);
+  runCases(failed, fail);
+  const underWay = failed.cli('retry');
+  runCases(failed, pass());
+  failed.cli('report');
+  const passed = makeRun(t, [caseFile('a')]);
+  runCases(passed, pass());
+  passed.cli('report');
+
+  const retried = failed.cli('retry');
+  const refused = passed.cli('retry');
+
+  assert.equal(underWay.status, 1, underWay.stdout);
+  assert.match(underWay.output.message, /has not finished.*the queue resumes it/);
+  assert.equal(retried.status, 0, retried.stdout);
+  assert.deepEqual(retried.output.cases, ['a']);
+  assert.ok(existsSync(join(failed.runDir, 'retry.json')));
+  assert.equal(refused.status, 1, refused.stdout);
+  assert.match(refused.output.message, /nothing to retry/);
+  assert.equal(existsSync(join(passed.runDir, 'retry.json')), false);
+});
+
 test('without --cases a run takes every case file, in the order they declare', (t) => {
   const run = makeRun(t, [caseFile('zeta', { order: 1 }), caseFile('alpha', { order: 2 })], { allCases: true });
 
@@ -1243,7 +1266,7 @@ test('the usage message lists each command with the options it takes, as the scr
   const listed = result.stderr.split('\n').filter((line) => line.trim().startsWith('node run.mjs ')).map(squeeze);
 
   assert.equal(result.status, 2);
-  assert.equal(header.length, 14);
+  assert.equal(header.length, 15);
   assert.deepEqual(listed, header);
 });
 
@@ -1461,7 +1484,7 @@ test('status --json prints the state status renders: the same batches, gate, tok
     due: [{ case: 'point', reason: 'changed' }, { case: 'session', reason: 'upstream-due' }, { case: 'github', reason: 'not-passed' }],
     gate: 'closed',
     batches: [
-      { cases: ['root', 'point'], due: [{ case: 'point', reason: 'changed' }], runsToo: ['root'], paste: '--cases root,point', line: `${auto} --cases root,point`, tracking: [7], needsToken: false },
+      { cases: ['root', 'point'], due: [{ case: 'point', reason: 'changed' }], runsToo: ['root'], paste: '--cases root,point', line: `${auto} --cases root,point`, tracking: [7], needsToken: false, failedRun: null },
       {
         cases: ['github'],
         due: [{ case: 'github', reason: 'not-passed', lastRun: { date: '2026-11-18T10:00:00.000Z', issue: 126 } }],
@@ -1470,6 +1493,7 @@ test('status --json prints the state status renders: the same batches, gate, tok
         line: `${auto} --cases github`,
         tracking: [],
         needsToken: true,
+        failedRun: { date: '2026-11-18T10:00:00.000Z', issue: 126, cases: ['github'] },
       },
     ],
     assisted: [
@@ -1489,7 +1513,8 @@ test('status --json prints the state status renders: the same batches, gate, tok
   const state = json.output;
   assert.equal(progressOf(markdown), `**${state.passed.length} of ${state.cases}** UAT cases have passed since the latest release tag, \`${state.release.name}\`. The release gate is **${state.gate}**: 3 cases are due.`);
   const dueLine = (entry) => `${entry.case}: ${entry.reason}${entry.lastRun ? `, last run ${entry.lastRun.date.slice(0, 10)}, #${entry.lastRun.issue}` : ''}${entry.assisted ? `. Assisted: ${entry.assisted}` : ''}`;
-  const shown = ({ paste, ...rest }) => ({ ...rest, due: rest.due.map(dueLine) });
+  // The Markdown names a failed run in its due lines only, as the last run.
+  const shown = ({ paste, failedRun, ...rest }) => ({ ...rest, due: rest.due.map(dueLine) });
   assert.deepEqual(statusRuns(markdown, 'UAT batches'), state.batches.map(shown));
   assert.deepEqual(statusRuns(markdown, 'Assisted UAT cases'), state.assisted.map(shown));
   const passes = [...markdown.matchAll(/^- `([^`]+)`: Pass on (\d{4}-\d{2}-\d{2}), #(\d+)$/gm)].map(([, id, date, issue]) => ({ case: id, date, issue: Number(issue) }));

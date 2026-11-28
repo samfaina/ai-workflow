@@ -37,7 +37,9 @@
 // thresholds are required, from the flags or UAT_MAX_FIVE_HOUR and
 // UAT_MAX_WEEKLY, since no default is committed. A run it stops can be
 // resumed with `auto --run <dir>`: a step left without a result is reset and
-// run again from its restore point.
+// run again from its restore point. Before each case it also stops, with no
+// report, once the moment --until gives has come or the file --stop-file names
+// exists: the UAT queue's cut-off and its stop request (clock.mjs).
 
 import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -46,6 +48,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
 import { asJson, claude, claudeCommand, judgement, section, tail } from './claude.mjs';
+import { stopReason } from './clock.mjs';
 import { githubRepo } from './github-repo.mjs';
 import { Refused } from './refused.mjs';
 import { callsOf } from './shell-commands.mjs';
@@ -789,14 +792,39 @@ export function thresholdsOf(options, command = 'auto') {
   return thresholds;
 }
 
+// When the run starts no new case, from --until, a moment, and --stop-file,
+// the file whose existence asks it to stop after the current case.
+function stopAtOf(options) {
+  const until = options.until === undefined ? undefined : Date.parse(options.until);
+  if (Number.isNaN(until)) throw new Refused(`--until is the moment after which the run starts no case, as an ISO date and time, not ${options.until}`);
+  return { until, stopFile: options['stop-file'] === undefined ? undefined : resolve(options['stop-file']) };
+}
+
+// What auto prints when it stops before case `id`, the run left under way, or
+// null when the case may start.
+function stopBefore(stopAt, runDir, state, id) {
+  const reason = stopReason(stopAt);
+  if (reason === null) return null;
+  const why = reason === 'cut-off' ? 'its cut-off has passed' : 'a stop request asked it to stop after the current case';
+  return {
+    status: reason,
+    run: runDir,
+    left: state.cases.filter((caseId) => !state.results[caseId]),
+    message: `${why}, so the run starts no new case and stops before ${id}, under way without its report. Run auto --run ${runDir} to resume it`,
+  };
+}
+
 // Runs the batch of the run folder, a new one when `source` is given, until
-// next is done, then writes the report. Returns what auto prints.
+// next is done, then writes the report. Returns what auto prints. With --until
+// or --stop-file, it stops before a case once its cut-off has passed or a stop
+// request exists, and leaves the run under way, to be resumed.
 export async function auto(options) {
   if (process.env.ANTHROPIC_API_KEY) {
     throw new Refused('ANTHROPIC_API_KEY is set: an unattended run spends the plan, never the API. Unset it and run auto again');
   }
   requirePwsh();
   const thresholds = thresholdsOf(options);
+  const stopAt = stopAtOf(options);
   const runDir = resolve(options.run);
   const stateFile = join(runDir, 'state.json');
   if (!existsSync(stateFile)) {
@@ -832,7 +860,14 @@ export async function auto(options) {
       runMjs('skip', runDir, '--reason', `An assisted case, which only runs with a person: ${uatCase.assisted}`);
       continue;
     }
-    paceOnQuota(run, `case ${id}`);
+    // Before the case and again after a wait for the five-hour window, which
+    // may last past the cut-off.
+    let stopped = stopBefore(stopAt, runDir, state, id);
+    if (stopped === null) {
+      paceOnQuota(run, `case ${id}`);
+      stopped = stopBefore(stopAt, runDir, state, id);
+    }
+    if (stopped !== null) return stopped;
     // Once per auto, before the first case it runs, and so after the quota
     // says a case may run.
     if (!live) {
