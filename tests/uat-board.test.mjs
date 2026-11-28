@@ -322,13 +322,27 @@ const valueOf = (call, flag) => call.args[call.args.indexOf(flag) + 1];
 // claude's script from `held`, a file no one writes until the test does, for
 // a turn to wait for.
 async function kitBoard(t, cases, script) {
-  const kit = makeQueueKit(t, cases);
+  // The kit's temp folder goes last, once each run left alive when a test
+  // fails is killed: the hooks of a test run in the order they were added, so
+  // the folder's own would go first, with the launch records that name the
+  // runs, and a run left alive on Windows holds the board's output open, so
+  // the test file never exits.
+  const removals = [];
+  const kit = makeQueueKit({ after: (removal) => removals.push(removal) }, cases);
+  let board;
+  t.after(() => {
+    try {
+      board?.kill();
+      killRuns(kit.target);
+    } finally {
+      for (const removal of removals) removal();
+    }
+  });
   const held = join(kit.root, 'held');
   const claude = fakeClaude(kit, script(held));
   const { output, child } = await startBoardFrom(t, kit.script, kitEnv(kit, claude));
-  // Each run left alive when a test fails, before its temp folder goes.
-  t.after(() => killRuns(kit.target));
-  return { kit, claude, held, url: output.url, board: child };
+  board = child;
+  return { kit, claude, held, url: output.url, board };
 }
 
 // The environment of a kit's board: its fakes, its clone and its UAT_TARGET.
@@ -587,7 +601,8 @@ test('the state shows a run stopped at the weekly threshold or on a rate-limit e
   assert.ok(Date.parse(limitAt) <= Date.now());
   assert.ok(Date.parse(limitResets) > Date.now() + 500 * 1000, `the window it hit resets in about ten minutes: ${limitResets}`);
   for (const run of runs) assert.equal(run.waiting, null);
-  assert.doesNotMatch(JSON.stringify(runs), /0\.85|85 ?%/, 'no quota figure in the state');
+  // 0.85 or 85 % as a figure of its own, not the digits of a time such as 20.858Z.
+  assert.doesNotMatch(JSON.stringify(runs), /(?<![\d.])0\.85(?!\d)|(?<![\d.])85 ?%|utilization/, 'no quota figure in the state');
 });
 
 test('the log endpoint returns a run\'s log from where the last read ended, as it grows', async (t) => {
@@ -599,7 +614,6 @@ test('the log endpoint returns a run\'s log from where the last read ended, as i
   assert.equal(started.status, 200, JSON.stringify(started.body));
   const log = (from) => getJson(new URL(`/api/log?run=${encodeURIComponent(started.body.run)}&from=${from}`, url));
   await until(() => claude.sessions().length === 2, 'the case session of b');
-
   const first = await log(0);
 
   assert.equal(first.status, 200, JSON.stringify(first.body));
