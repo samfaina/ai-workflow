@@ -497,6 +497,10 @@ test('a start at another ref runs the batch in the worktree brought to that ref,
 
   assert.deepEqual([launched.ref, launched.commit, launched.exit], ['ticket', ticket, 0]);
   assert.deepEqual(claude.sessions().map((call) => call.prompt), ['/a-on-the-ticket']);
+  // The board serves the log of the run it started, by the name it gave.
+  const log = await getJson(new URL(`/api/log?run=${encodeURIComponent(started.body.run)}`, url));
+  assert.equal(log.status, 200, JSON.stringify(log.body));
+  assert.match(log.body.text, /"status": "done"/);
 });
 
 test('while an unattended run is under way, a start of a batch or of the queue is refused, naming that run, and a stop with no queue under way is refused', async (t) => {
