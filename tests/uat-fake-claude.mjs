@@ -1,6 +1,6 @@
 // A fake `claude` for the UAT driver's tests: it replays a scripted session
 // and answers the judgement calls with scripted JSON. Not a test file itself.
-// The tests put it on PATH as `claude` (see fakeClaude in uat-auto.test.mjs).
+// The tests put it on PATH as `claude` (see fakeClaude in uat-fixtures.mjs).
 //
 // It writes down the contract with Claude Code that `run.mjs auto` relies on:
 //
@@ -68,7 +68,8 @@
 // Each case-session call takes the next entry of `turns`, and each judgement
 // call the next entry of `judgements`, whose key must be the kind of call the
 // prompt's first line names. A turn with `error` ends in that error after its
-// tools ran. A turn's `rateLimit` is `{ status?, five_hour?, seven_day? }`,
+// tools ran. A turn with `waitFor`, a file's path, lasts after its tools ran
+// until that file exists, as a long model call would. A turn's `rateLimit` is `{ status?, five_hour?, seven_day? }`,
 // each window `{ utilization, resetsIn }`, `resetsIn` being the seconds from
 // now its `resetsAt` lies. `{{CWD}}` in a tool's input becomes the session's
 // working directory. Every call is appended to calls.jsonl beside the script,
@@ -221,6 +222,7 @@ for (const [index, tool] of (turn.tools ?? []).entries()) {
   }
 }
 host?.close();
+if (turn.waitFor !== undefined) while (!existsSync(turn.waitFor)) await new Promise((resolve) => setTimeout(resolve, 50));
 
 if (stopped !== null) {
   emit({ type: 'result', subtype: 'success', is_error: false, result: '', session_id: sessionId, permission_denials: denials });

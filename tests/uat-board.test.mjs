@@ -4,43 +4,18 @@
 
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
-import { delimiter, join } from 'node:path';
+import { join } from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
 
-import { caseFile, git, makeRun, runScript, tempDir } from './uat-fixtures.mjs';
-
-const fakeGhScript = fileURLToPath(new URL('./uat-fake-gh.mjs', import.meta.url));
+import { caseFile, fakeGh, git, makeRun, runScript, tempDir } from './uat-fixtures.mjs';
 
 // Makes the folder that holds the cases a git repo, as the kit is, with one
 // commit, so the board can read its release tags.
 function commitKit(run) {
   if (!existsSync(join(run.root, '.git'))) git(run.root, 'init', '-q', '-b', 'main');
   git(run.root, 'commit', '-q', '--allow-empty', '-m', 'kit');
-}
-
-// A fake gh on PATH that prints `issues`, or fails as gh does when it is not
-// logged in when `issues` is null, and records its calls.
-function fakeGh(root, issues) {
-  const dir = join(root, 'fake-gh');
-  const bin = join(dir, 'bin');
-  mkdirSync(bin, { recursive: true });
-  writeFileSync(join(bin, 'gh'), `#!/bin/sh\nexec "${process.execPath}" "${fakeGhScript}" "$@"\n`, { mode: 0o755 });
-  writeFileSync(join(bin, 'gh.cmd'), `@"${process.execPath}" "${fakeGhScript}" %*\r\n`);
-  const callsFile = join(dir, 'calls.jsonl');
-  const env = { ...process.env, FAKE_GH_CALLS: callsFile };
-  for (const key of ['UAT_TARGET', 'UAT_SOURCE', 'FAKE_GH_ISSUES']) delete env[key];
-  if (issues !== null) {
-    const issuesFile = join(dir, 'issues.json');
-    writeFileSync(issuesFile, JSON.stringify(issues));
-    env.FAKE_GH_ISSUES = issuesFile;
-  }
-  const pathKey = Object.keys(env).find((key) => key.toUpperCase() === 'PATH') ?? 'PATH';
-  env[pathKey] = `${bin}${delimiter}${env[pathKey] ?? ''}`;
-  const calls = () => (existsSync(callsFile) ? readFileSync(callsFile, 'utf8').trim().split('\n').map((line) => JSON.parse(line)) : []);
-  return { env, calls };
 }
 
 // Starts the board and resolves once it prints its address, with what it

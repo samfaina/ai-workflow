@@ -3,9 +3,9 @@
 // file itself. No real session log is ever committed.
 
 import { spawn, spawnSync } from 'node:child_process';
-import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 
 import { json, repoRoot } from './fixtures.mjs';
 
@@ -115,9 +115,66 @@ export function git(dir, ...args) {
   return result.stdout.trim();
 }
 
-// A throwaway source repo: main with a tag, a branch forked from it, a commit
-// on main after the fork, a remote-tracking ref, and uncommitted work. Then a
-// run initialised over it with the given UAT case files.
+const fakeClaudeScript = join(repoRoot, 'tests', 'uat-fake-claude.mjs');
+const fakeGhScript = join(repoRoot, 'tests', 'uat-fake-gh.mjs');
+
+// Puts `bin` first on the PATH of `env`.
+function withBin(env, bin) {
+  const pathKey = Object.keys(env).find((key) => key.toUpperCase() === 'PATH') ?? 'PATH';
+  return { ...env, [pathKey]: `${bin}${delimiter}${env[pathKey] ?? ''}` };
+}
+
+// Writes `name` and `name.cmd` in `bin`, each running `script` with node.
+function writeShim(bin, name, script) {
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, name), `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`, { mode: 0o755 });
+  writeFileSync(join(bin, `${name}.cmd`), `@"${process.execPath}" "${script}" %*\r\n`);
+}
+
+// The JSON lines of a calls file a fake writes, none before its first call.
+const jsonLinesOf = (file) => (existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)) : []);
+
+// Puts a fake `claude` that replays `script` first on PATH, in `root`.
+export function fakeClaude({ root }, script) {
+  const dir = join(root, 'fake');
+  const bin = join(dir, 'bin');
+  const scriptFile = join(dir, 'script.json');
+  writeShim(bin, 'claude', fakeClaudeScript);
+  writeFileSync(scriptFile, JSON.stringify(script));
+  const env = { ...process.env, CLAUDE_CONFIG_DIR: join(root, 'config'), FAKE_CLAUDE: scriptFile };
+  // No real key or token reaches a test: one that needs them sets its own.
+  for (const key of ['ANTHROPIC_API_KEY', 'GH_TOKEN', 'GITHUB_TOKEN', 'UAT_GH_TOKEN']) delete env[key];
+  // Quota thresholds no scripted reading reaches, unless a test sets its own.
+  Object.assign(env, { UAT_MAX_FIVE_HOUR: '90', UAT_MAX_WEEKLY: '80' });
+  const calls = () => jsonLinesOf(join(dir, 'calls.jsonl'));
+  const isLiveness = (call) => call.prompt.startsWith('# UAT liveness check');
+  return {
+    env: withBin(env, bin),
+    calls,
+    liveness: () => calls().filter(isLiveness),
+    sessions: () => calls().filter((call) => call.args.includes('stream-json') && !isLiveness(call)),
+    judgements: () => calls().filter((call) => !call.args.includes('stream-json')),
+  };
+}
+
+// A fake gh on PATH, in `root`, over the environment `base`: it prints
+// `issues`, or fails as gh does when it is not logged in when `issues` is
+// null, and records its calls.
+export function fakeGh(root, issues, base = process.env) {
+  const dir = join(root, 'fake-gh');
+  const bin = join(dir, 'bin');
+  writeShim(bin, 'gh', fakeGhScript);
+  const callsFile = join(dir, 'calls.jsonl');
+  const env = { ...base, FAKE_GH_CALLS: callsFile };
+  for (const key of ['UAT_TARGET', 'UAT_SOURCE', 'FAKE_GH_ISSUES']) delete env[key];
+  if (issues !== null) {
+    const issuesFile = join(dir, 'issues.json');
+    writeFileSync(issuesFile, JSON.stringify(issues));
+    env.FAKE_GH_ISSUES = issuesFile;
+  }
+  return { env: withBin(env, bin), calls: () => jsonLinesOf(callsFile) };
+}
+
 // A throwaway UAT case that starts from the source repo's `uat/start` tag.
 export const caseFile = (id, extra = {}) => ({
   id,
@@ -143,8 +200,45 @@ export function makeKit(t) {
   return { dir, script: join(dir, '.claude', 'skills', 'uat', 'scripts', 'run.mjs'), commit: git(dir, 'rev-parse', 'HEAD') };
 }
 
-export function makeRun(t, cases, { allCases = false, script = runScript, fixtures = {} } = {}) {
+// A throwaway kit the UAT queue can run: a git repo holding the /uat scripts,
+// the rules the UAT driver reads, the plugin manifest the liveness check reads
+// and the given UAT case files, its main pushed to a bare `origin`. Beside it,
+// a source repo and an empty UAT_TARGET.
+export function makeQueueKit(t, cases) {
   const root = tempDir(t);
+  const dir = join(root, 'kit');
+  const uat = join(dir, '.claude', 'skills', 'uat');
+  cpSync(join(skillDir, 'scripts'), join(uat, 'scripts'), { recursive: true });
+  for (const name of ['ANSWERING.md', 'GRADING.md']) cpSync(join(skillDir, name), join(uat, name));
+  mkdirSync(join(dir, '.claude-plugin'), { recursive: true });
+  writeFileSync(join(dir, '.claude-plugin', 'plugin.json'), json({ name: 'kit-under-test' }));
+  const casesDir = join(uat, 'cases');
+  mkdirSync(casesDir);
+  for (const c of cases) writeFileSync(join(casesDir, `${c.id}.json`), json(c));
+  git(dir, 'init', '-q', '-b', 'main');
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-q', '-m', 'kit');
+  const origin = join(root, 'origin.git');
+  spawnSync('git', ['init', '-q', '--bare', '-b', 'main', origin]);
+  git(dir, 'remote', 'add', 'origin', origin);
+  git(dir, 'push', '-q', 'origin', 'main');
+  const { source } = makeSource(root);
+  const target = join(root, 'target');
+  mkdirSync(target);
+  return {
+    root,
+    dir,
+    origin,
+    source,
+    target,
+    script: join(uat, 'scripts', 'run.mjs'),
+    originMain: () => git(origin, 'rev-parse', 'main'),
+  };
+}
+
+// A throwaway source repo in `root`: main with a tag, a branch forked from it,
+// a commit on main after the fork, a remote-tracking ref, and uncommitted work.
+export function makeSource(root) {
   const source = join(root, 'source');
   mkdirSync(source);
   spawnSync('git', ['init', '-q', '-b', 'main', source]);
@@ -162,6 +256,12 @@ export function makeRun(t, cases, { allCases = false, script = runScript, fixtur
   git(source, 'update-ref', 'refs/remotes/origin/main', branchCommit);
   git(source, 'switch', '-q', 'main');
   writeFileSync(join(source, 'wip.txt'), 'not committed\n');
+  return { source, startCommit, branchCommit };
+}
+
+export function makeRun(t, cases, { allCases = false, script = runScript, fixtures = {} } = {}) {
+  const root = tempDir(t);
+  const { source, startCommit, branchCommit } = makeSource(root);
 
   // The cases folder's parent stands for the /uat skill: `copy` reads its
   // fixtures from there.

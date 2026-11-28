@@ -16,6 +16,7 @@
 //   node run.mjs status [--cases-dir <dir>] [--issues <file>] [--json]
 //   node run.mjs auto   --run <dir> [--source <repo>] [--cases a,b] [--cases-dir <dir>] [--judge-model <m>] [--max-five-hour <pct>] [--max-weekly <pct>]
 //   node run.mjs board  [--cases-dir <dir>] [--port <n>]
+//   node run.mjs queue  [--source <repo>] [--max-five-hour <pct>] [--max-weekly <pct>]
 //
 // Each command takes only the options on its line, and any other option is a
 // usage error that names it. These lines copy the usage lines of COMMANDS,
@@ -36,6 +37,12 @@
 // the state `status --json` prints, with each batch's open issue as gh lists
 // them, and the runs under way in UAT_TARGET. It needs no --run either.
 //
+// queue is the UAT queue: it runs every due batch, in the order status gives,
+// as an unattended run with the auto of its own worktree at origin/main
+// (<UAT_TARGET>/worktree), each in a run folder of its own under UAT_TARGET
+// with its log. It refuses while another unattended run it started is under
+// way, or while an unreviewed run exists. It needs no --run either.
+//
 // Everything lives in the run folder, outside this repo, except what a run
 // changes in the case files (drift) and the UAT ledger, `ledger.json` beside
 // the cases folder, which report updates. The source repo is only ever read:
@@ -44,13 +51,13 @@
 // Exit codes: 0 done, 1 refused or failed (with a JSON message), 2 usage,
 // 3 due --release listed a case (with its usual output).
 
-import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
+import { closeSync, cpSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { serveBoard } from './board.mjs';
-import { auto, needsGitHub, requirePwsh } from './driver.mjs';
+import { auto, needsGitHub, requirePwsh, thresholdsOf } from './driver.mjs';
 import { fingerprint, fixtureFile, skillFolderOf } from './fingerprint.mjs';
 import { logFolder } from './log-folder.mjs';
 import { Refused } from './refused.mjs';
@@ -782,12 +789,18 @@ const stateAtCommit = (casesDir, issues) => ({
 // written: a run folder whose state.json it cannot read is left out of that
 // read, and a result it cannot read gives its verdict without the counts.
 function runsUnderWay(target) {
-  if (!target || !existsSync(target)) return [];
-  return readdirSync(target, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => runUnderWay(join(target, entry.name)))
+  if (!target) return [];
+  return runFolders(target)
+    .map(runUnderWay)
     .filter((run) => run !== null)
     .sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1));
+}
+
+// The folders directly in `target`, where run folders are, none when it does
+// not exist.
+function runFolders(target) {
+  if (!existsSync(target)) return [];
+  return readdirSync(target, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => join(target, entry.name));
 }
 
 // The run in `runDir` as runsUnderWay lists it, or null when the folder holds
@@ -984,6 +997,215 @@ function clean(options) {
   print({ status: 'cleaned', run: runDir });
 }
 
+// What the UAT queue keeps under UAT_TARGET: its worktree, on its branch, and
+// in each run folder it starts, the record of how that run was started and its
+// log.
+const WORKTREE = 'worktree';
+const QUEUE_BRANCH = 'uat/queue';
+const QUEUE_FILE = 'queue.json';
+const LAUNCH_FILE = 'launch.json';
+const LOG_FILE = 'run.log';
+
+// The commit of origin/main, fetched into this checkout's repo.
+function fetchMain() {
+  git(kitRoot, ['fetch', '-q', 'origin', 'main']);
+  return git(kitRoot, ['rev-parse', '--verify', 'refs/remotes/origin/main^{commit}']);
+}
+
+// The queue's worktree of this checkout's repo under `target`, created on
+// first use, brought to `commit` on the queue's branch. The queue never runs
+// from the checkout it was called from, so it never tests the branch or the
+// uncommitted change the person has there. Its branch is reset to `commit`:
+// the unreviewed-run refusal has made sure that the ledger changes committed
+// on it are on main. An uncommitted change in it, such as the drift a run cut
+// short recorded, is carried over, and git refuses to bring it there over one
+// it would overwrite, so nothing in it is discarded.
+function queueWorktree(target, commit) {
+  const worktree = join(target, WORKTREE);
+  if (!existsSync(worktree)) {
+    // A worktree folder deleted by hand leaves its registration behind.
+    git(kitRoot, ['worktree', 'prune']);
+    git(kitRoot, ['worktree', 'add', '-q', '--no-track', '-B', QUEUE_BRANCH, worktree, commit]);
+    return worktree;
+  }
+  // git in a folder that is no worktree acts on the repo around it, which may
+  // be the person's own checkout.
+  const resolved = (dir, args) => {
+    const found = tryGit(dir, ['rev-parse', '--path-format=absolute', ...args]);
+    return found === null ? null : realpathSync.native(found);
+  };
+  const ours = resolved(worktree, ['--show-toplevel']) === realpathSync.native(worktree)
+    && resolved(worktree, ['--git-common-dir']) === resolved(kitRoot, ['--git-common-dir']);
+  if (!ours) throw new Refused(`${worktree} is not the queue's worktree of ${kitRoot}: move it out of ${target}, and the queue creates its worktree there`);
+  git(worktree, ['checkout', '-q', '--no-track', '-B', QUEUE_BRANCH, commit]);
+  return worktree;
+}
+
+// The UAT ledger at `commit` of this checkout's repo, empty when it has none.
+function ledgerAt(commit) {
+  const path = relative(kitRoot, ledgerFile(join(skillDir, 'cases'))).replaceAll('\\', '/');
+  const text = tryGit(kitRoot, ['show', `${commit}:${path}`]);
+  return text === null ? {} : JSON.parse(text);
+}
+
+
+// Whether the process `pid` is alive. Signal 0 only tests it, and EPERM
+// means it is alive under another user.
+function alive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === 'EPERM';
+  }
+}
+
+// Each launched run among the run folders in `target` whose process is alive,
+// with its launch record: an unattended run the queue started that is under
+// way. A run whose process died, as a crash leaves it, is not under way, so it
+// never blocks a later run. (A run started by hand with `auto` keeps no launch
+// record, so it is not listed; runsUnderWay, which the board shows, lists
+// every run with a case left, live or not.) A run that ended normally records
+// when, so a pid the system gives another process later does not count.
+function launchedRunsAlive(target) {
+  return runFolders(target).flatMap((folder) => {
+    const launched = readJsonOrNull(join(folder, LAUNCH_FILE));
+    return launched && launched.endedAt === undefined && alive(launched.pid) ? [{ folder, ...launched }] : [];
+  });
+}
+
+// Holds `target` for this queue, from its first git command to its last run,
+// so that a second queue never starts between two runs or before the first:
+// queue.json there names the queue's process, and counts only while it is
+// alive. Returns the function that lets it go.
+function holdTarget(target) {
+  const file = join(target, QUEUE_FILE);
+  const held = readJsonOrNull(file);
+  if (held && alive(held.pid)) {
+    throw new Refused(`another UAT queue is under way in ${target} (process ${held.pid}, started at ${held.startedAt}): run queue again once it ends`);
+  }
+  rmSync(file, { force: true });
+  try {
+    writeFileSync(file, `${JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }, null, 2)}\n`, { flag: 'wx' });
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+    throw new Refused(`another UAT queue started in ${target} at the same moment: run queue again once it ends`);
+  }
+  return () => rmSync(file, { force: true });
+}
+
+// Each unreviewed run among the run folders in `target`, as its folder and
+// the cases whose ledger entries `ledger`, the one on main, lacks: a run whose
+// report has run, so its summary.md exists, and whose change to the ledger is
+// not on main. That change is an entry for each case with a result other than
+// a skip, and it is on main when main's entry for the case is dated on or
+// after the run: its own entry, or one a later run left.
+function unreviewedRuns(target, ledger) {
+  return runFolders(target).flatMap((folder) => {
+    const { state: stateFile, summary } = paths(folder);
+    const state = readJsonOrNull(stateFile);
+    if (!existsSync(summary) || !Array.isArray(state?.cases) || !state.results) return [];
+    const onMain = (id) => ledger[id] !== undefined && Date.parse(ledger[id].date) >= Date.parse(state.createdAt);
+    const missing = state.cases.filter((id) => state.results[id] && state.results[id].verdict !== SKIPPED && !onMain(id));
+    return missing.length === 0 ? [] : [{ folder, cases: missing }];
+  });
+}
+
+// A new run folder under `target` for `batch`, named from the local date and
+// the batch's first case, with -2, -3 and so on after a run of the same batch
+// that day, so that two runs never share one.
+function newRunFolder(target, batch) {
+  const base = `${today()}-${batch.cases[0]}`;
+  for (let n = 1; ; n += 1) {
+    const folder = join(target, n === 1 ? base : `${base}-${n}`);
+    if (!existsSync(folder)) {
+      mkdirSync(folder);
+      return folder;
+    }
+  }
+}
+
+// Runs `auto` from `script` in the run folder `folder`, as a process whose
+// output goes to the folder's log, and resolves with its exit code. The folder
+// records how the run was started (`by`, at `ref`, which is `commit`) and the
+// process that holds it, and once it exits, when and how.
+function launchAuto({ script, cwd, folder, args, by, ref, commit }) {
+  const log = openSync(join(folder, LOG_FILE), 'a');
+  const child = spawn(process.execPath, [script, 'auto', '--run', folder, ...args], { cwd, stdio: ['ignore', log, log], windowsHide: true });
+  const launchFile = join(folder, LAUNCH_FILE);
+  const launched = { by, ref, commit, pid: child.pid, startedAt: new Date().toISOString() };
+  writeJson(launchFile, launched);
+  return new Promise((resolvePromise) => {
+    let settled = false;
+    const settle = (exit) => {
+      if (settled) return;
+      settled = true;
+      closeSync(log);
+      writeJson(launchFile, { ...launched, endedAt: new Date().toISOString(), exit });
+      resolvePromise(exit);
+    };
+    child.on('error', () => settle(1));
+    child.on('close', (code) => settle(code ?? 1));
+  });
+}
+
+// The UAT queue: runs every due batch, in the order `status` gives, one after
+// another as unattended runs, each in a run folder of its own under
+// UAT_TARGET, from the queue's worktree at origin/main. It passes the quota
+// thresholds on to each run and stops at the first run that does not finish.
+// It never calls gh, so it never writes to the tracker.
+async function queue(options) {
+  const thresholds = thresholdsOf(options, 'queue');
+  if (!options.source) usage('queue needs --source <repo>, or the UAT_SOURCE environment variable');
+  if (!process.env.UAT_TARGET) usage('queue needs the UAT_TARGET environment variable: its run folders and its worktree go there');
+  const target = resolve(process.env.UAT_TARGET);
+  mkdirSync(target, { recursive: true });
+  const [underWay] = launchedRunsAlive(target);
+  if (underWay) {
+    throw new Refused(`another unattended run is under way in ${underWay.folder}, started by the ${underWay.by} at ${underWay.ref} (process ${underWay.pid}): two UAT drivers never share the worktree or the quota, so run queue again once it ends`);
+  }
+  const release = holdTarget(target);
+  try {
+    return await runQueue(target, options, thresholds);
+  } finally {
+    release();
+  }
+}
+
+// The queue once it holds `target`: the unreviewed-run refusal, the worktree,
+// and each due batch's run.
+async function runQueue(target, options, thresholds) {
+  const commit = fetchMain();
+  const unreviewed = unreviewedRuns(target, ledgerAt(commit));
+  if (unreviewed.length > 0) {
+    const named = unreviewed.map(({ folder, cases }) => `${folder} (${cases.join(', ')})`).join('; ');
+    throw new Refused(`an unreviewed run exists, whose ledger change is not on origin/main: ${named}. Review it and merge its ledger change into main, or move its run folder out of ${target} if it is not to be reviewed, then run queue again: the queue never reruns a case whose pass only awaits a merge`);
+  }
+  const worktree = queueWorktree(target, commit);
+  const script = join(worktree, relative(kitRoot, fileURLToPath(import.meta.url)));
+  const listed = spawnSync(process.execPath, [script, 'status', '--json'], { cwd: worktree, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  if (listed.status !== 0) {
+    throw new Refused(`status failed in the queue's worktree ${worktree}, so no batch ran: ${(listed.stdout || listed.stderr).trim()}. Fix what it names on main, then run queue again`);
+  }
+  const args = ['--source', resolve(options.source), '--max-five-hour', String(thresholds.five_hour), '--max-weekly', String(thresholds.seven_day)];
+  const runs = [];
+  const outcome = (status, extra = {}) => ({ status, worktree, branch: QUEUE_BRANCH, commit, runs, ...extra });
+  for (const batch of JSON.parse(listed.stdout).batches) {
+    const folder = newRunFolder(target, batch);
+    const log = join(folder, LOG_FILE);
+    process.stderr.write(`queue: ${batch.paste} in ${folder}\n`);
+    const exit = await launchAuto({ script, cwd: worktree, folder, args: [...args, '--cases', batch.cases.join(',')], by: 'queue', ref: 'main', commit });
+    runs.push({ folder, cases: batch.cases, log, exit });
+    if (exit !== 0) {
+      process.exitCode = EXIT_REFUSED;
+      const message = `the run in ${folder} did not finish (auto exited ${exit}), so the queue stops before the next batch: its log, ${log}, says why. Once that is fixed, resume it with \`node ${script} auto --run ${folder}\`, or run queue again`;
+      return print(outcome('stopped', { message }));
+    }
+  }
+  print(outcome('done'));
+}
+
 // The local date as yyyymmdd, the name of a run folder made under UAT_TARGET.
 function today() {
   const now = new Date();
@@ -1007,9 +1229,10 @@ const COMMANDS = {
   status: { action: status, usage: '[--cases-dir <dir>] [--issues <file>] [--json]' },
   auto: { action: async (options) => print(await auto(options)), usage: '--run <dir> [--source <repo>] [--cases a,b] [--cases-dir <dir>] [--judge-model <m>] [--max-five-hour <pct>] [--max-weekly <pct>]' },
   board: { action: board, usage: '[--cases-dir <dir>] [--port <n>]' },
+  queue: { action: queue, usage: '[--source <repo>] [--max-five-hour <pct>] [--max-weekly <pct>]' },
 };
 // The commands that read no run folder of their own.
-const NO_RUN = ['due', 'status', 'board'];
+const NO_RUN = ['due', 'status', 'board', 'queue'];
 const usageLine = (command) => `node run.mjs ${command} ${COMMANDS[command].usage}`;
 const optionsOf = (command) => [...COMMANDS[command].usage.matchAll(/--([a-z-]+)/g)].map(([, name]) => name);
 
