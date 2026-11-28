@@ -870,10 +870,14 @@ const resetsAtMs = (window) => window.resetsAt * 1000;
 
 test('a five-hour reading over its threshold makes auto wait until the window resets, before the next turn and before the next case, then go on', (t) => {
   const run = makeRun(t, [caseFile('a', { order: 1, turns: [{ intent: 'Go on', reason: 'the case runs to the end' }] }), caseFile('b', { order: 2 })]);
+  // A window whose reset has passed by the time auto paces on it holds
+  // nothing, so each reset lies well past what auto does first: before the
+  // next turn it reads the session's stream, and before the next case it
+  // also judges and records the grade.
   const fake = fakeClaude(run, {
     turns: [
-      { rateLimit: { five_hour: { utilization: 0.95, resetsIn: 2 }, seven_day: { utilization: 0.1, resetsIn: 86400 } }, text: 'Shall I go on?' },
-      { rateLimit: { five_hour: { utilization: 0.91, resetsIn: 2 } }, text: 'Done.' },
+      { rateLimit: { five_hour: { utilization: 0.95, resetsIn: 4 }, seven_day: { utilization: 0.1, resetsIn: 86400 } }, text: 'Shall I go on?' },
+      { rateLimit: { five_hour: { utilization: 0.91, resetsIn: 15 } }, text: 'Done.' },
       { text: 'Done.' },
     ],
     judgements: [{ reply: sendTurn('Go on.', 'the next turn') }, { grade: pass() }, { grade: pass() }],
@@ -888,7 +892,11 @@ test('a five-hour reading over its threshold makes auto wait until the window re
   assert.ok(first.at < firstReset);
   assert.ok(followUp.at >= firstReset, 'the follow-up turn waited for the reset');
   assert.ok(nextCase.at >= secondReset, 'the next case waited for the reset');
-  assert.match(result.stderr, /five-hour window[\s\S]*waiting until/);
+  // The times above hold even when a reset had passed and auto skipped its
+  // wait, so what auto printed shows that it waited, before each.
+  const waitLine = (reset, what) => `waiting until ${new Date(reset).toISOString()} before ${what}`;
+  assert.ok(result.stderr.includes(waitLine(firstReset, 'turn 2 of a')), result.stderr);
+  assert.ok(result.stderr.includes(waitLine(secondReset, 'case b')), result.stderr);
   assert.deepEqual(run.state().results, { a: { verdict: 'Pass', line: pass().line }, b: { verdict: 'Pass', line: pass().line } });
 });
 
