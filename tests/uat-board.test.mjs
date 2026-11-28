@@ -4,7 +4,7 @@
 
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { delimiter, join } from 'node:path';
 import test from 'node:test';
@@ -190,7 +190,11 @@ test('each batch names its open "UAT batch N" issue, as gh lists them at most on
     ],
   );
   assert.equal(body.issuesError, undefined);
-  assert.deepEqual(gh.calls(), [{ args: ['issue', 'list', '--state', 'open', '--limit', '1000', '--json', 'number,title,body'], cwd: run.root }]);
+  // gh runs in the kit checkout as git names it, which can spell the same
+  // folder another way than the temp dir does, such as a Windows 8.3 short
+  // name, so the folders compare as the file system resolves them.
+  const calls = gh.calls().map(({ args, cwd }) => ({ args, cwd: realpathSync.native(cwd) }));
+  assert.deepEqual(calls, [{ args: ['issue', 'list', '--state', 'open', '--limit', '1000', '--json', 'number,title,body'], cwd: realpathSync.native(run.root) }]);
 });
 
 test('the board serves its page, and the page calls nothing but the board\'s endpoints', async (t) => {
