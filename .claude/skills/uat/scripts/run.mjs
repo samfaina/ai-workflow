@@ -463,7 +463,10 @@ function record(options) {
   if (keepsPoint) savePoint(runDir, state, id, step.workdir);
   const findings = { skill: [], environment: [] };
   for (const finding of grades.findings ?? []) (finding.kind === 'environment' ? findings.environment : findings.skill).push(finding.text);
-  const result = { case: id, verdict: grades.verdict, line: grades.line, assertions: assertionResults, judge: grades.judge ?? [], findings, point: keepsPoint };
+  // What the case was and which kit ran it, as the ledger records them: a run
+  // resumed after its case files or the kit checkout moved reads them anew.
+  const ran = { fingerprint: fingerprint(state.casesDir, id), kitCommit: git(kitRoot, ['rev-parse', 'HEAD']) };
+  const result = { case: id, verdict: grades.verdict, line: grades.line, assertions: assertionResults, judge: grades.judge ?? [], findings, point: keepsPoint, ...ran };
   mkdirSync(join(runDir, 'results'), { recursive: true });
   writeJson(paths(runDir).result(id), result);
   state.results[id] = { verdict: grades.verdict, line: grades.line };
@@ -592,15 +595,23 @@ function loadLedger(casesDir) {
   return existsSync(file) ? readJson(file) : {};
 }
 
-// One entry per case with a result in this run. A skipped case keeps the entry
-// an earlier run left, and so does every case outside this run.
-function writeLedger(state, issue) {
+// One entry per case with a result in this run, with the fingerprint and the
+// kit commit record saved with its result, or for a result saved without them,
+// the case as it is now and the commit init recorded. A skipped case keeps the
+// entry an earlier run left, and so does every case outside this run.
+function writeLedger(runDir, state, issue) {
   const file = ledgerFile(state.casesDir);
   const ledger = loadLedger(state.casesDir);
   for (const id of state.cases) {
     const result = state.results[id];
     if (!result || result.verdict === SKIPPED) continue;
-    const entry = { verdict: result.verdict, fingerprint: fingerprint(state.casesDir, id), kitCommit: state.kitCommit, date: state.createdAt };
+    const saved = readJsonOrNull(paths(runDir).result(id)) ?? {};
+    const entry = {
+      verdict: result.verdict,
+      fingerprint: saved.fingerprint ?? fingerprint(state.casesDir, id),
+      kitCommit: saved.kitCommit ?? state.kitCommit,
+      date: state.createdAt,
+    };
     ledger[id] = issue === undefined ? entry : { ...entry, issue };
   }
   writeJson(file, Object.fromEntries(Object.entries(ledger).sort(([a], [b]) => (a < b ? -1 : 1))));
@@ -619,7 +630,7 @@ function report(options) {
   const text = `${[...groups].map(([group, lines]) => `**${group}**\n\n${lines.join('\n')}\n`).join('\n')}`;
   writeFileSync(paths(runDir).summary, text);
   writeFileSync(paths(runDir).review, reviewOf(runDir, state));
-  writeLedger(state, options.issue === undefined ? undefined : Number(options.issue));
+  writeLedger(runDir, state, options.issue === undefined ? undefined : Number(options.issue));
   process.stdout.write(text);
 }
 

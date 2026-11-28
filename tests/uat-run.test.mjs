@@ -686,6 +686,31 @@ test('report writes a ledger entry for every case with a result, and the issue t
   }
 });
 
+test('a ledger entry holds the fingerprint and the kit commit of when its case was recorded, so a change after it ran is not taken for tested', (t) => {
+  const kit = makeKit(t);
+  const a = caseFile('a', { order: 1 });
+  const run = makeRun(t, [a, caseFile('b', { order: 2 })], { script: kit.script });
+  const asRun = makeRun(t, [a]);
+  runCases(asRun, pass());
+  asRun.cli('report');
+  runCases(run, pass());
+  // A resumed run reads the case files and runs the kit as they are when it resumes.
+  run.writeCase({ ...a, title: 'renamed after it ran' });
+  writeFileSync(join(kit.dir, 'later.txt'), 'a later commit\n');
+  git(kit.dir, 'add', '-A');
+  git(kit.dir, 'commit', '-q', '-m', 'later');
+  const later = git(kit.dir, 'rev-parse', 'HEAD');
+  runCases(run, pass());
+
+  run.cli('report');
+
+  const ledger = run.ledger();
+  assert.equal(ledger.a.fingerprint, asRun.ledger().a.fingerprint, 'the case as it ran');
+  assert.equal(ledger.a.kitCommit, kit.commit);
+  assert.equal(ledger.b.kitCommit, later);
+  assert.deepEqual(reasons(run.due().output), { a: 'changed' });
+});
+
 test('without --issue a ledger entry names no issue', (t) => {
   const run = makeRun(t, [caseFile('a')]);
   runCases(run, pass());
@@ -713,52 +738,44 @@ test('report keeps the entry of a case outside the run, and of a case this run s
   assert.deepEqual(ledger.outside, before.outside);
 });
 
+// The fingerprint the ledger holds for `uatCase` once it has run and been
+// reported, with `fixtures` beside its cases folder, its file holding `text`
+// when given, and the step's working copy.
+function ledgerFingerprint(t, uatCase, { fixtures = {}, text } = {}) {
+  const run = makeRun(t, [uatCase], { fixtures });
+  if (text !== undefined) writeFileSync(join(run.casesDir, `${uatCase.id}.json`), text);
+  const [workdir] = runCases(run, pass());
+  run.cli('report');
+  return { fingerprint: run.ledger()[uatCase.id].fingerprint, workdir };
+}
+
 test('the fingerprint changes with a case field or a fixture it copies, and not with line endings alone', (t) => {
   const withFixture = caseFile('a', { setup: [{ copy: 'fixtures/review.md', to: 'review.md' }] });
-  const run = makeRun(t, [withFixture], { fixtures: { 'fixtures/review.md': 'Proven defects: 0\n', 'fixtures/other.md': 'other\n' } });
-  const [workdir] = runCases(run, pass());
-  const fingerprintAfter = (change) => {
-    change();
-    run.cli('report');
-    return run.ledger().a.fingerprint;
-  };
-  const caseText = readFileSync(join(run.casesDir, 'a.json'), 'utf8');
+  const fixtures = { 'fixtures/review.md': 'Proven defects: 0\n', 'fixtures/other.md': 'other\n' };
+  const fingerprintWith = (options) => ledgerFingerprint(t, options.uatCase ?? withFixture, { ...options, fixtures: { ...fixtures, ...options.fixtures } }).fingerprint;
   const crlf = (text) => text.replace(/\n/g, '\r\n');
 
-  const first = fingerprintAfter(() => {});
+  const { fingerprint: first, workdir } = ledgerFingerprint(t, withFixture, { fixtures });
   assert.equal(readFileSync(join(workdir, 'review.md'), 'utf8'), 'Proven defects: 0\n', 'the step copied the fixture');
-  assert.equal(fingerprintAfter(() => writeFileSync(join(run.casesDir, 'a.json'), crlf(caseText))), first);
-  assert.equal(fingerprintAfter(() => run.writeFixture('fixtures/review.md', crlf('Proven defects: 0\n'))), first);
-  assert.equal(fingerprintAfter(() => run.writeFixture('fixtures/other.md', 'changed\n')), first, 'a fixture the case does not copy');
+  assert.equal(fingerprintWith({ text: crlf(`${JSON.stringify(withFixture, null, 2)}\n`) }), first);
+  assert.equal(fingerprintWith({ fixtures: { 'fixtures/review.md': crlf('Proven defects: 0\n') } }), first);
+  assert.equal(fingerprintWith({ fixtures: { 'fixtures/other.md': 'changed\n' } }), first, 'a fixture the case does not copy');
 
-  const fixtureChanged = fingerprintAfter(() => run.writeFixture('fixtures/review.md', 'Proven defects: 1\n'));
+  const fixtureChanged = fingerprintWith({ fixtures: { 'fixtures/review.md': 'Proven defects: 1\n' } });
   assert.notEqual(fixtureChanged, first);
-  const caseChanged = fingerprintAfter(() => run.writeCase({ ...withFixture, title: 'renamed' }));
+  const caseChanged = fingerprintWith({ uatCase: { ...withFixture, title: 'renamed' }, fixtures: { 'fixtures/review.md': 'Proven defects: 1\n' } });
   assert.notEqual(caseChanged, fixtureChanged);
 });
 
 test('the fingerprint does not change with the case\'s order alone, since inserting a case renumbers every later one', (t) => {
   const numbered = caseFile('a', { order: 3 });
-  const run = makeRun(t, [numbered]);
-  runCases(run, pass());
-  run.cli('report');
-  const first = run.ledger().a.fingerprint;
 
-  run.writeCase({ ...numbered, order: 4 });
-  run.cli('report');
-
-  assert.equal(run.ledger().a.fingerprint, first);
+  assert.equal(ledgerFingerprint(t, { ...numbered, order: 4 }).fingerprint, ledgerFingerprint(t, numbered).fingerprint);
 });
 
 test('the fingerprint counts what the case file parses to, not its formatting, and keeps the order of its keys', (t) => {
   const original = caseFile('a', { setup: [{ write: 'note.md', text: 'x\n' }] });
-  const run = makeRun(t, [original]);
-  runCases(run, pass());
-  const fingerprintAfter = (text) => {
-    writeFileSync(join(run.casesDir, 'a.json'), text);
-    run.cli('report');
-    return run.ledger().a.fingerprint;
-  };
+  const fingerprintAfter = (text) => ledgerFingerprint(t, original, { text }).fingerprint;
 
   const first = fingerprintAfter(JSON.stringify(original, null, 2) + '\n');
   assert.equal(fingerprintAfter(JSON.stringify(original)), first, 'no indentation');
