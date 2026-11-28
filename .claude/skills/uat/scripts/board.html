@@ -7,7 +7,9 @@
 <!--
   The UAT board's page, which `run.mjs board` serves. It is static: it reads
   the state from the board's own endpoint, /api/state, every few seconds, and
-  calls nothing else. It is read-only: its one action copies a /uat line.
+  calls nothing but the board's endpoints, named in API below. From it the
+  person starts one batch at a ref, or the UAT queue, asks the queue to stop
+  after the current case, follows each run's log, and copies a /uat line.
 -->
 <style>
   :root {
@@ -41,6 +43,13 @@
   .line code { flex: 1; padding: .375rem .5rem; overflow-wrap: anywhere; }
   button { font: inherit; font-size: .8rem; padding: .3rem .7rem; border-radius: .25rem; border: 1px solid var(--line); background: var(--card); color: var(--fg); cursor: pointer; }
   button:hover { border-color: var(--accent); }
+  button:disabled { opacity: .6; cursor: progress; }
+  button.primary { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+  input { font: .85rem ui-monospace, monospace; padding: .25rem .4rem; border-radius: .25rem; border: 1px solid var(--line); background: var(--bg); color: var(--fg); }
+  .actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin: .5rem 0 0; }
+  .ref { color: var(--warn); font-weight: 600; }
+  pre.log { max-height: 24rem; overflow: auto; margin: .5rem 0 0; padding: .5rem; background: var(--code); border-radius: .25rem; font: .78rem/1.4 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+  #notice:empty { display: none; }
   .verdict-Pass { color: var(--good); }
   .verdict-Fail, .verdict-Not\ proven { color: var(--bad); }
   .error { color: var(--bad); }
@@ -50,12 +59,30 @@
 <main>
   <h1>UAT board</h1>
   <p class="meta" id="meta">Reading the state of UAT…</p>
+  <p class="card notice" id="notice" role="status"></p>
   <div id="board"></div>
 </main>
 <script>
 'use strict';
 
 const REFRESH_MS = 5000;
+// The most of a log the page keeps, from its end.
+const LOG_KEPT = 200_000;
+
+// The board's endpoints, the only places the page calls.
+const API = { state: '/api/state', start: '/api/start', queue: '/api/queue', stop: '/api/stop', log: '/api/log' };
+
+// Calls the board's endpoint `name`: a GET with `query`, or with `body` a
+// POST of it as JSON. Resolves with the JSON it answers, or rejects with the
+// board's refusal.
+async function call(name, { query, body } = {}) {
+  const path = query ? `${API[name]}?${new URLSearchParams(query)}` : API[name];
+  const options = body === undefined ? {} : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) };
+  const response = await fetch(path, options);
+  const value = await response.json();
+  if (!response.ok) throw new Error(value.message ?? `the board answered ${response.status}`);
+  return value;
+}
 
 // An element with its attributes and children; text is always text, never HTML.
 function el(tag, attributes = {}, ...children) {
@@ -97,6 +124,127 @@ function copyButton(text) {
   return button;
 }
 
+const time = (iso) => new Date(iso).toLocaleString();
+
+// Says what an action did, or why the board refused it.
+function notify(text, isError = false) {
+  const notice = document.getElementById('notice');
+  notice.textContent = text;
+  notice.classList.toggle('error', isError);
+}
+
+// A button that runs `action`, an endpoint call, says what it answered, and
+// reads the state anew.
+function actionButton(label, action, describe) {
+  const button = el('button', { type: 'button', class: 'primary' }, label);
+  button.addEventListener('click', async () => {
+    button.disabled = true;
+    try {
+      notify(describe(await action()));
+    } catch (error) {
+      notify(`Refused: ${error.message}`, true);
+    }
+    button.disabled = false;
+    refreshNow();
+  });
+  return button;
+}
+
+// The ref typed for each batch, by its --cases list, kept across a refresh.
+const refs = new Map();
+
+function startLine(run) {
+  const input = el('input', { type: 'text', size: '18', value: refs.get(run.paste) ?? 'main', 'aria-label': 'The ref to run the batch at', 'data-ref-of': run.paste });
+  input.addEventListener('input', () => refs.set(run.paste, input.value));
+  const start = () => call('start', { body: { cases: run.cases.join(','), ref: input.value.trim() || 'main' } });
+  const started = (answer) => `Started ${answer.run} at ${answer.ref}, unattended. Its log is ${answer.log}.`;
+  return el('div', { class: 'actions' }, el('label', {}, 'Run it unattended at ', input), actionButton('Start this batch', start, started));
+}
+
+function queueCard(queue) {
+  const stop = () => call('stop', { body: {} });
+  const start = () => call('queue', { body: {} });
+  if (queue) {
+    return el('div', { class: 'card' },
+      el('h3', {}, 'The UAT queue is under way'),
+      el('p', { class: 'muted' }, `Since ${time(queue.startedAt)}, process ${queue.pid}. Its own output goes to ${queue.log}.`),
+      queue.stopRequested
+        ? el('p', {}, 'A stop request waits for it: the case under way finishes, and the queue starts no other.')
+        : el('div', { class: 'actions' }, actionButton('Stop after the current case', stop, (answer) => `Stop requested: ${answer.message}.`)),
+    );
+  }
+  return el('div', { class: 'card' },
+    el('h3', {}, 'The UAT queue'),
+    el('p', { class: 'muted' }, 'Runs every due batch in run order, one after another, from its own worktree at origin/main, with no cut-off when it starts from here.'),
+    el('div', { class: 'actions' }, actionButton('Start the UAT queue', start, (answer) => `The UAT queue started, process ${answer.pid}. Its own output goes to ${answer.log}.`)),
+  );
+}
+
+// Each run's log as the page has read it, by run folder name: its text, the
+// byte the next read starts from, and whether it is shown.
+const logs = new Map();
+
+function logOf(name) {
+  if (!logs.has(name)) logs.set(name, { text: '', next: 0, open: false, reading: false });
+  return logs.get(name);
+}
+
+// Reads what the run's log gained since the last read, and shows it.
+async function followLog(name) {
+  const log = logOf(name);
+  if (log.reading) return;
+  log.reading = true;
+  try {
+    for (;;) {
+      const read = await call('log', { query: { run: name, from: String(log.next) } });
+      if (read.from < log.next) log.text = '';
+      log.text = `${log.text}${read.text}`.slice(-LOG_KEPT);
+      log.next = read.next;
+      if (read.next >= read.size || read.text === '') break;
+    }
+  } catch (error) {
+    log.text = `${log.text}\n[the log could not be read: ${error.message}]\n`;
+  }
+  log.reading = false;
+  const shown = document.querySelector(`pre[data-log-of="${CSS.escape(name)}"]`);
+  if (shown) shown.textContent = log.text;
+}
+
+function logView(run) {
+  const log = logOf(run.run);
+  const details = el('details', { 'data-keep': 'log' }, el('summary', {}, 'Log'), el('pre', { class: 'log', 'data-log-of': run.run }, log.text));
+  details.open = log.open;
+  details.addEventListener('toggle', () => {
+    log.open = details.open;
+    if (details.open) followLog(run.run);
+  });
+  return details;
+}
+
+// Who started the run, and at what ref when it is not main.
+function startedBy(run) {
+  if (!run.by) return '';
+  return run.ref && run.ref !== 'main' ? `, by the ${run.by} at ${run.ref}` : `, by the ${run.by}`;
+}
+
+const STOPPED = {
+  weekly: (stopped) => `It stopped ${stopped.what}, at the weekly threshold, to keep the quota for daily work${stopped.resetsAt ? `. The week resets at ${time(stopped.resetsAt)}` : ''}.`,
+  'rate-limit': (stopped) => `It stopped ${stopped.what}, on a rate-limit error${stopped.resetsAt ? `. The window it hit resets at ${time(stopped.resetsAt)}` : ''}.`,
+};
+
+function pauseItems(run) {
+  const items = [];
+  if (run.waiting) items.push(el('li', { class: 'notice' }, `Waiting for the five-hour window to reset, until ${time(run.waiting.until)}, ${run.waiting.what}.`));
+  if (run.stopped) {
+    const { stopped } = run;
+    const resume = stopped.resume.by === 'queue'
+      ? ' The next UAT queue resumes it from its restore point.'
+      : [' It resumes from its restore point with ', el('code', {}, stopped.resume.line), '.'];
+    items.push(el('li', { class: 'notice' }, (STOPPED[stopped.reason] ?? ((s) => `It stopped ${s.what}: ${s.reason}.`))(stopped), resume));
+  }
+  return items;
+}
+
 function tracking(run) {
   if (run.tracking === null) return 'Tracking issue: not looked up.';
   return run.tracking.length === 0 ? 'Tracking issue: none open.' : `Tracking issue: ${issues(run.tracking)}`;
@@ -112,6 +260,7 @@ function runCard(run, index, { batch }) {
       el('li', {}, 'Due:', el('ul', {}, run.due.map(dueItem))),
       run.runsToo.length === 0 ? null : el('li', {}, 'Runs too, for the restore points the due cases start from: ', run.runsToo.join(', ')),
     ),
+    batch ? startLine(run) : null,
     batch ? el('div', { class: 'line' }, el('code', {}, run.line), copyButton(run.line)) : null,
     el('div', { class: 'line' }, el('code', {}, run.uat), copyButton(run.uat)),
   );
@@ -119,10 +268,14 @@ function runCard(run, index, { batch }) {
 
 function runUnderWay(run) {
   const done = run.verdicts.length;
+  const offMain = run.ref && run.ref !== 'main' ? [' at ', el('span', { class: 'ref' }, run.ref)] : [];
+  const liveness = run.by === null ? null : el('li', {}, run.alive ? 'Its process is running.' : 'No process runs it now: it is left under way, without its report.');
   return el('div', { class: 'card' },
-    el('h3', {}, el('code', {}, run.run), ` — ${done} of ${run.cases} cases done`),
-    el('p', { class: 'muted' }, `${run.folder}, started ${run.createdAt}`),
+    el('h3', {}, el('code', {}, run.run), offMain, ` — ${done} of ${run.cases} cases done`),
+    el('p', { class: 'muted' }, `${run.folder}, started ${run.createdAt}${startedBy(run)}`),
     el('ul', {},
+      liveness,
+      pauseItems(run),
       el('li', {}, 'On ', el('code', {}, run.current.case), run.current.started ? ': its step is under way.' : ': not started yet.'),
       done === 0 ? null : el('li', {}, 'Verdicts so far:', el('ul', {}, run.verdicts.map((v) => el('li', {},
         el('code', {}, v.case), ': ', el('strong', { class: `verdict-${v.verdict}` }, v.verdict),
@@ -131,6 +284,7 @@ function runUnderWay(run) {
       )))),
       el('li', {}, run.left.length === 0 ? 'No case left after it.' : `Left: ${run.left.join(', ')}`),
     ),
+    logView(run),
   );
 }
 
@@ -148,6 +302,7 @@ function render(state) {
       gate,
     ),
     state.issuesError ? el('div', { class: 'card notice' }, 'Tracking issues were not looked up: ', el('code', {}, state.issuesError)) : null,
+    queueCard(state.queue),
     el('h2', {}, 'Runs under way'),
     state.runs.length === 0 ? el('p', { class: 'muted' }, 'No run is under way in UAT_TARGET.') : state.runs.map(runUnderWay),
     el('h2', {}, 'UAT batches'),
@@ -165,28 +320,42 @@ function render(state) {
   ];
 }
 
-// Keeps what the person opened open across a refresh.
-function openDetails() {
-  return [...document.querySelectorAll('details')].map((details) => details.open);
+// Keeps what the person opened open across a refresh. A log keeps its own.
+const otherDetails = () => [...document.querySelectorAll('details:not([data-keep])')];
+
+// The ref field the person is typing in, to give it back its focus after a refresh.
+function focusedRef() {
+  const active = document.activeElement;
+  return active?.dataset?.refOf === undefined ? null : { key: active.dataset.refOf, start: active.selectionStart, end: active.selectionEnd };
 }
 
+let timer = null;
+
 async function refresh() {
+  clearTimeout(timer);
   const meta = document.getElementById('meta');
   try {
-    const response = await fetch('/api/state');
-    const state = await response.json();
-    if (!response.ok) throw new Error(state.message ?? `the board answered ${response.status}`);
-    const opened = openDetails();
+    const state = await call('state');
+    const opened = otherDetails().map((details) => details.open);
+    const focused = focusedRef();
     document.getElementById('board').replaceChildren(...render(state).flat(Infinity).filter(Boolean));
-    document.querySelectorAll('details').forEach((details, i) => { details.open = opened[i] ?? false; });
+    otherDetails().forEach((details, i) => { details.open = opened[i] ?? false; });
+    if (focused) {
+      const input = [...document.querySelectorAll('input[data-ref-of]')].find((each) => each.dataset.refOf === focused.key);
+      input?.focus();
+      input?.setSelectionRange(focused.start, focused.end);
+    }
+    for (const run of state.runs) if (logOf(run.run).open) followLog(run.run);
     meta.textContent = `Built from commit ${state.commit}. Read at ${new Date().toLocaleTimeString()}, every ${REFRESH_MS / 1000} seconds.`;
     meta.classList.remove('error');
   } catch (error) {
     meta.textContent = `Could not read the state: ${error.message}`;
     meta.classList.add('error');
   }
-  setTimeout(refresh, REFRESH_MS);
+  timer = setTimeout(refresh, REFRESH_MS);
 }
+
+const refreshNow = () => refresh();
 
 refresh();
 </script>

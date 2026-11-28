@@ -34,15 +34,20 @@
 // through the other commands, and resumes the run folder's state, or starts a
 // run there from --source. See driver.mjs.
 //
-// board serves the UAT board (board.mjs) on the loopback address, read-only:
-// the state `status --json` prints, with each batch's open issue as gh lists
-// them, and the runs under way in UAT_TARGET. It needs no --run either.
+// board serves the UAT board (board.mjs) on the loopback address: the state
+// `status --json` prints, with each batch's open issue as gh lists them, and
+// the runs and the queue under way in UAT_TARGET, with each run's log. From it
+// the person starts one batch as an unattended run at a ref, main by default,
+// in the queue's worktree, or the queue with no cut-off, and asks the queue to
+// stop after the current case. Each is a detached process that outlives it.
+// It needs no --run either.
 //
 // queue is the UAT queue: it runs every due batch, in the order status gives,
 // as an unattended run with the auto of its own worktree at origin/main
 // (<UAT_TARGET>/worktree), each in a run folder of its own under UAT_TARGET
 // with its log, after resuming each run it cut short. It refuses while another
-// unattended run it started is under way, or while an unreviewed run exists.
+// unattended run it or the board started is under way, or while an unreviewed
+// run exists.
 // It passes over a batch whose last run did not pass until that run is
 // retried (retry) or one of its cases changes, and it starts no new case past
 // --cut-off or while a stop request exists. It needs no --run either.
@@ -59,14 +64,15 @@
 // 3 due --release listed a case (with its usual output).
 
 import { spawn, spawnSync } from 'node:child_process';
-import { closeSync, cpSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, cpSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { serveBoard } from './board.mjs';
+import { refused, serveBoard } from './board.mjs';
 import { CUT_OFF, cutOffAt, STOP_REASONS, stopReason } from './clock.mjs';
-import { auto, needsGitHub, requirePwsh, thresholdsOf } from './driver.mjs';
+import { auto, needsGitHub, PAUSE_FILE, requirePwsh, thresholdsOf } from './driver.mjs';
 import { caseFileOf, fingerprint, fixtureFile, readCase, skillFolderOf } from './fingerprint.mjs';
+import { LAUNCH_FILE, launchAuto, launchScript, LOG_FILE } from './launch.mjs';
 import { logFolder } from './log-folder.mjs';
 import { Refused } from './refused.mjs';
 
@@ -854,6 +860,8 @@ function runUnderWay(runDir) {
     if (!Array.isArray(assertions)) return { case: id, verdict, line };
     return { case: id, verdict, line, assertions: { passed: assertions.filter((a) => a.ok).length, failed: assertions.filter((a) => !a.ok).length } };
   });
+  const launched = readJsonOrNull(join(runDir, LAUNCH_FILE));
+  const running = launched !== null && launched.endedAt === undefined && alive(launched.pid);
   return {
     run: basename(runDir),
     folder: runDir,
@@ -862,7 +870,29 @@ function runUnderWay(runDir) {
     current: { case: current, started: existsSync(join(step(current), 'step.json')) },
     verdicts,
     left,
+    by: launched?.by ?? null,
+    ref: launched?.ref ?? null,
+    alive: running,
+    ...pauseOf(runDir, launched, running),
   };
+}
+
+const STOPS = ['weekly', 'rate-limit'];
+
+// The pause on the quota the run in `runDir` is in, as the UAT driver records
+// it (PAUSE_FILE): `waiting`, until when and before what, while its process
+// waits for the five-hour window to reset, and `stopped`, why, where, when and
+// when the window resets, once it stopped at the weekly threshold or on a
+// rate-limit error, with how it resumes: the next queue resumes a run it
+// started, and `auto --run` any other. Each is null when the run is in no
+// such pause.
+function pauseOf(runDir, launched, running) {
+  const pause = readJsonOrNull(join(runDir, PAUSE_FILE));
+  const waiting = pause?.reason === 'five-hour' && alive(pause.pid) ? { until: pause.until, what: pause.what } : null;
+  if (!STOPS.includes(pause?.reason) || running) return { waiting, stopped: null };
+  const folder = /\s/.test(runDir) ? `"${runDir}"` : runDir;
+  const resume = launched?.by === 'queue' ? { by: 'queue' } : { by: 'auto', line: `node .claude/skills/uat/scripts/run.mjs auto --run ${folder}` };
+  return { waiting, stopped: { reason: pause.reason, what: pause.what, at: pause.at, resetsAt: pause.resetsAt ?? null, resume } };
 }
 
 // The JSON in `file`, or null when there is none or it does not parse.
@@ -874,9 +904,21 @@ function readJsonOrNull(file) {
   }
 }
 
-// The UAT board: a read-only page on the loopback address, on --port or a free
-// port, that shows the state of UAT as `status` derives it and the runs under
-// way in UAT_TARGET. It prints its address and serves until it is stopped.
+// The UAT board: a page on the loopback address, on --port or a free port,
+// that shows the state of UAT as `status` derives it, the runs under way in
+// UAT_TARGET and the queue under way there, and starts runs: one batch at a
+// ref, or the UAT queue. It prints its address and serves until it is
+// stopped. Its endpoints:
+//
+//   GET  /api/state   the state
+//   POST /api/start   { cases: "a,b", ref?: "main" }: one batch, as an unattended run
+//   POST /api/queue   {}: the UAT queue, with no cut-off
+//   POST /api/stop    {}: the queue under way stops after the current case
+//   GET  /api/log     ?run=<run folder name>&from=<byte>: a run's log from there
+//
+// Each run it starts is a detached process whose output goes to the log in
+// its run folder, and the queue's to queue.log in UAT_TARGET, so that each
+// outlives the board.
 async function board(options) {
   const port = options.port ?? '0';
   if (!/^\d+$/.test(port) || Number(port) > 65535) usage(`board --port takes a port number, or 0 for a free one, not ${port}`);
@@ -886,6 +928,7 @@ async function board(options) {
   const source = process.env.UAT_SOURCE;
   const clone = !source ? '<clone>' : /\s/.test(source) ? `"${source}"` : source;
   const withUatLine = (run) => ({ ...run, uat: `/uat ${clone} ${run.paste}` });
+  const target = process.env.UAT_TARGET ? resolve(process.env.UAT_TARGET) : null;
   const readState = () => {
     const { issues, error } = lookUpIssues();
     const state = stateAtCommit(casesDir, issues);
@@ -894,10 +937,160 @@ async function board(options) {
       batches: state.batches.map(withUatLine),
       assisted: state.assisted.map(withUatLine),
       ...(error === undefined ? {} : { issuesError: error }),
-      runs: runsUnderWay(process.env.UAT_TARGET),
+      runs: target ? runsUnderWay(target) : [],
+      queue: target ? queueUnderWay(target) : null,
     };
   };
-  print({ status: 'listening', url: await serveBoard({ port: Number(port), readState }) });
+  const endpoints = {
+    'GET /api/state': readState,
+    'POST /api/start': (body) => startBatch(target, body),
+    'POST /api/queue': () => startQueue(target),
+    'POST /api/stop': () => requestStop(target),
+    'GET /api/log': (query) => runLog(target, query),
+  };
+  print({ status: 'listening', url: await serveBoard({ port: Number(port), endpoints }) });
+}
+
+// The queue under way in `target`, or null: its process, when it started,
+// whether a stop request waits for it, and its log when the board started it.
+function queueUnderWay(target) {
+  const held = queueHold(target);
+  if (!held) return null;
+  return { pid: held.pid, startedAt: held.startedAt, stopRequested: existsSync(join(target, STOP_FILE)), log: join(target, QUEUE_LOG) };
+}
+
+// What the board needs before it starts a run for `command`, auto or queue:
+// UAT_TARGET, UAT_SOURCE and both quota thresholds, which the run reads from
+// the environment the board passes on, and nothing under way in `target`.
+function readyToStart(target, command) {
+  if (!target) throw new Refused('the board starts a run only with UAT_TARGET set, where its run folder and the queue\'s worktree go: set it, and start the board again');
+  if (!process.env.UAT_SOURCE) throw new Refused('the board starts a run only with UAT_SOURCE set, the scratch app\'s clone: set it, and start the board again');
+  thresholdsOf({}, command);
+  mkdirSync(target, { recursive: true });
+  const inWay = inTheWay(target);
+  if (inWay) throw new Refused(`${inWay}: two UAT drivers never share the worktree or the quota, so start it once that ends`);
+}
+
+// A case id, and a branch or tag name, as the board takes them: nothing git
+// or a command line could read as an option or a path out of its folder.
+const CASE_ID = /^[A-Za-z0-9][\w.-]*$/;
+const REF_NAME = /^(?!.*\.\.)[A-Za-z0-9][\w./-]*$/;
+
+// The commit of `ref` on origin, fetched into this checkout's repo, or a
+// refusal when origin has no such ref.
+function fetchRef(ref) {
+  const fetched = spawnSync('git', ['-C', kitRoot, 'fetch', '-q', 'origin', ref], { encoding: 'utf8' });
+  if (fetched.status !== 0) throw new Refused(`origin has no ref ${ref}, so no run started: push it there first (${fetched.stderr.trim()})`);
+  return git(kitRoot, ['rev-parse', '--verify', 'FETCH_HEAD^{commit}']);
+}
+
+// Starts one batch, `cases`, as an unattended run at `ref`, main when none is
+// given: in the queue's worktree brought to that ref, in a new run folder
+// under `target`, as a detached process (launch.mjs) that outlives the board.
+// The board holds `target` until the run's launch record names it, so that no
+// queue starts in between.
+function startBatch(target, body) {
+  const cases = typeof body.cases === 'string' ? body.cases.split(',') : body.cases;
+  if (!Array.isArray(cases) || cases.length === 0 || !cases.every((id) => typeof id === 'string' && CASE_ID.test(id))) {
+    throw refused(400, 'a start names its batch as "cases", its --cases list, such as "a,b"');
+  }
+  const ref = body.ref === undefined || body.ref === '' ? 'main' : body.ref;
+  if (typeof ref !== 'string' || !REF_NAME.test(ref)) throw refused(400, `"ref" names a branch or tag of origin, not ${JSON.stringify(body.ref)}`);
+  readyToStart(target, 'auto');
+  const release = holdTarget(target);
+  try {
+    const commit = fetchRef(ref);
+    const worktree = queueWorktree(target, commit);
+    const casesDir = join(worktree, relative(kitRoot, join(skillDir, 'cases')));
+    const missing = cases.filter((id) => !existsSync(caseFileOf(casesDir, id)));
+    if (missing.length > 0) throw new Refused(`no case ${missing.join(', ')} at ${ref} (${commit}), so no run started`);
+    const folder = newRunFolder(target, { cases });
+    const args = ['--source', resolve(process.env.UAT_SOURCE), '--cases', cases.join(',')];
+    launchDetached({ script: worktreeScript(worktree), cwd: worktree, folder, args, by: 'board', ref, commit });
+    return { status: 'started', run: basename(folder), folder, log: join(folder, LOG_FILE), cases, ref, commit };
+  } finally {
+    release();
+  }
+}
+
+// Runs launch.mjs for `launch` as a detached process. Until it records the
+// run's own process, the launcher's holds the run, so that no second start
+// slips in before it.
+function launchDetached(launch) {
+  const child = spawn(process.execPath, [launchScript, JSON.stringify(launch)], { cwd: launch.cwd, detached: true, stdio: 'ignore', windowsHide: true });
+  child.unref();
+  const { by, ref, commit } = launch;
+  try {
+    writeFileSync(join(launch.folder, LAUNCH_FILE), `${JSON.stringify({ by, ref, commit, pid: child.pid, startedAt: new Date().toISOString() }, null, 2)}\n`, { flag: 'wx' });
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+  }
+}
+
+// Starts the UAT queue with no cut-off, as a detached process of this
+// checkout's run.mjs whose output goes to queue.log in `target`, once nothing
+// is under way and no unreviewed run exists. The board holds `target` for it
+// until the queue holds it itself.
+function startQueue(target) {
+  readyToStart(target, 'queue');
+  refuseUnreviewed(target, fetchMain());
+  const log = join(target, QUEUE_LOG);
+  const out = openSync(log, 'a');
+  let child;
+  try {
+    child = spawn(process.execPath, [fileURLToPath(import.meta.url), 'queue'], { cwd: kitRoot, detached: true, stdio: ['ignore', out, out], windowsHide: true });
+  } finally {
+    closeSync(out);
+  }
+  child.unref();
+  const startedAt = new Date().toISOString();
+  writeJson(join(target, QUEUE_FILE), { pid: child.pid, startedAt });
+  return { status: 'started', pid: child.pid, startedAt, log };
+}
+
+// Asks the queue under way in `target` to stop after the current case, with
+// the stop request it reads before each case.
+function requestStop(target) {
+  if (!target || !queueHold(target)) throw new Refused('no UAT queue is under way, so there is nothing to stop: a batch started on its own runs to its end');
+  writeJson(join(target, STOP_FILE), { at: new Date().toISOString() });
+  return { status: 'stop-requested', message: 'the queue starts no new case: the case under way finishes, and its run is left under way, for the next queue to resume' };
+}
+
+// The most of a log one read returns.
+const LOG_CHUNK = 256 * 1024;
+
+// The log of the run `run`, a run folder directly in `target`, from the byte
+// `from`, as much as one read returns: its text, and `next`, the byte the
+// next read starts from, so that the page follows the log as it grows. A log
+// shorter than `from` was started anew, and is read from its start.
+function runLog(target, { run, from = '0' }) {
+  const folder = target && typeof run === 'string' ? runFolders(target).find((each) => basename(each) === run) : undefined;
+  const file = folder === undefined ? null : join(folder, LOG_FILE);
+  if (file === null || !existsSync(file)) throw refused(404, `no run ${run} with a log in UAT_TARGET`);
+  if (!/^\d+$/.test(from)) throw refused(400, `"from" is the byte a read starts from, not ${from}`);
+  const size = statSync(file).size;
+  const start = Number(from) > size ? 0 : Number(from);
+  const buffer = Buffer.alloc(Math.min(size - start, LOG_CHUNK));
+  const fd = openSync(file, 'r');
+  try {
+    readSync(fd, buffer, 0, buffer.length, start);
+  } finally {
+    closeSync(fd);
+  }
+  const whole = wholeUtf8(buffer);
+  return { run, from: start, next: start + whole, size, text: buffer.subarray(0, whole).toString('utf8') };
+}
+
+// The length of `buffer` up to its last whole UTF-8 character, so that a read
+// that ends inside one leaves it to the next.
+function wholeUtf8(buffer) {
+  for (let back = 1; back <= Math.min(4, buffer.length); back += 1) {
+    const byte = buffer[buffer.length - back];
+    if ((byte & 0xc0) === 0x80) continue;
+    const length = byte >= 0xf0 ? 4 : byte >= 0xe0 ? 3 : byte >= 0xc0 ? 2 : 1;
+    return length > back ? buffer.length - back : buffer.length;
+  }
+  return buffer.length;
 }
 
 const GH_ISSUE_LIST = 'gh issue list --state open --limit 1000 --json number,title,body';
@@ -1052,14 +1245,14 @@ function retry(options) {
   print({ status: 'retried', run: runDir, cases: notPassed });
 }
 
-// What the UAT queue keeps under UAT_TARGET: its worktree, on its branch, and
-// in each run folder it starts, the record of how that run was started and its
-// log.
+// What the UAT queue keeps under UAT_TARGET: its worktree, on its branch, its
+// hold on UAT_TARGET, and in each run folder it starts, the record of how that
+// run was started and its log (launch.mjs). A queue the board starts logs its
+// own output beside them.
 const WORKTREE = 'worktree';
 const QUEUE_BRANCH = 'uat/queue';
 const QUEUE_FILE = 'queue.json';
-const LAUNCH_FILE = 'launch.json';
-const LOG_FILE = 'run.log';
+const QUEUE_LOG = 'queue.log';
 // The stop request: while it exists in UAT_TARGET, the queue under way starts
 // no new case. The board writes it.
 const STOP_FILE = 'stop-request.json';
@@ -1136,11 +1329,13 @@ function launchedRunsAlive(target) {
 // Holds `target` for this queue, from its first git command to its last run,
 // so that a second queue never starts between two runs or before the first:
 // queue.json there names the queue's process, and counts only while it is
-// alive. Returns the function that lets it go.
+// alive. A hold that already names this process is its own: the board writes
+// one for the queue it starts, so that no run starts before the queue holds
+// UAT_TARGET itself. Returns the function that lets it go.
 function holdTarget(target) {
   const file = join(target, QUEUE_FILE);
   const held = readJsonOrNull(file);
-  if (held && alive(held.pid)) {
+  if (held && held.pid !== process.pid && alive(held.pid)) {
     throw new Refused(`another UAT queue is under way in ${target} (process ${held.pid}, started at ${held.startedAt}): run queue again once it ends`);
   }
   rmSync(file, { force: true });
@@ -1170,6 +1365,35 @@ function unreviewedRuns(target, ledger) {
   });
 }
 
+// The queue's refusal while an unreviewed run exists in `target`, against the
+// ledger at `commit`, origin/main: it names each one.
+function refuseUnreviewed(target, commit) {
+  const unreviewed = unreviewedRuns(target, ledgerAt(commit));
+  if (unreviewed.length === 0) return;
+  const named = unreviewed.map(({ folder, cases }) => `${folder} (${cases.join(', ')})`).join('; ');
+  throw new Refused(`an unreviewed run exists, whose ledger change is not on origin/main: ${named}. Review it and merge its ledger change into main, or move its run folder out of ${target} if it is not to be reviewed, then run queue again: the queue never reruns a case whose pass only awaits a merge`);
+}
+
+// The run.mjs of the queue's worktree, which runs each unattended run.
+const worktreeScript = (worktree) => join(worktree, relative(kitRoot, fileURLToPath(import.meta.url)));
+
+// What keeps another unattended run from starting in `target`, said in words,
+// or null: an unattended run under way, as its launch record names it, or a
+// queue that holds `target`, which it does between its runs too.
+function inTheWay(target) {
+  const [run] = launchedRunsAlive(target);
+  if (run) return `another unattended run is under way in ${run.folder}, started by the ${run.by} at ${run.ref} (process ${run.pid})`;
+  const held = queueHold(target);
+  return held ? `the UAT queue is under way in ${target} (process ${held.pid}, started at ${held.startedAt})` : null;
+}
+
+// The hold of another process on `target`, a queue's or the board's while it
+// starts a run, or null when there is none or its process is gone.
+function queueHold(target) {
+  const held = readJsonOrNull(join(target, QUEUE_FILE));
+  return held && held.pid !== process.pid && alive(held.pid) ? held : null;
+}
+
 // A new run folder under `target` for `batch`, named from the local date and
 // the batch's first case, with -2, -3 and so on after a run of the same batch
 // that day, so that two runs never share one.
@@ -1182,30 +1406,6 @@ function newRunFolder(target, batch) {
       return folder;
     }
   }
-}
-
-// Runs `auto` from `script` in the run folder `folder`, as a process whose
-// output goes to the folder's log, and resolves with its exit code. The folder
-// records how the run was started (`by`, at `ref`, which is `commit`) and the
-// process that holds it, and once it exits, when and how.
-function launchAuto({ script, cwd, folder, args, by, ref, commit }) {
-  const log = openSync(join(folder, LOG_FILE), 'a');
-  const child = spawn(process.execPath, [script, 'auto', '--run', folder, ...args], { cwd, stdio: ['ignore', log, log], windowsHide: true });
-  const launchFile = join(folder, LAUNCH_FILE);
-  const launched = { by, ref, commit, pid: child.pid, startedAt: new Date().toISOString() };
-  writeJson(launchFile, launched);
-  return new Promise((resolvePromise) => {
-    let settled = false;
-    const settle = (exit) => {
-      if (settled) return;
-      settled = true;
-      closeSync(log);
-      writeJson(launchFile, { ...launched, endedAt: new Date().toISOString(), exit });
-      resolvePromise(exit);
-    };
-    child.on('error', () => settle(1));
-    child.on('close', (code) => settle(code ?? 1));
-  });
 }
 
 // Each run the queue started and cut short among the run folders in `target`,
@@ -1297,13 +1497,9 @@ async function queue(options) {
 // cut-off and the stop request, stops it.
 async function runQueue(target, options, thresholds, stopAt) {
   const commit = fetchMain();
-  const unreviewed = unreviewedRuns(target, ledgerAt(commit));
-  if (unreviewed.length > 0) {
-    const named = unreviewed.map(({ folder, cases }) => `${folder} (${cases.join(', ')})`).join('; ');
-    throw new Refused(`an unreviewed run exists, whose ledger change is not on origin/main: ${named}. Review it and merge its ledger change into main, or move its run folder out of ${target} if it is not to be reviewed, then run queue again: the queue never reruns a case whose pass only awaits a merge`);
-  }
+  refuseUnreviewed(target, commit);
   const worktree = queueWorktree(target, commit);
-  const script = join(worktree, relative(kitRoot, fileURLToPath(import.meta.url)));
+  const script = worktreeScript(worktree);
   const args = [
     '--max-five-hour', String(thresholds.five_hour),
     '--max-weekly', String(thresholds.seven_day),
