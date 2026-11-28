@@ -5,42 +5,12 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { delimiter, join } from 'node:path';
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import test from 'node:test';
 
 import { repoRoot } from './fixtures.mjs';
-import { caseFile, git, makeRun, runScript } from './uat-fixtures.mjs';
-
-const fakeScript = join(repoRoot, 'tests', 'uat-fake-claude.mjs');
-
-// Puts a fake `claude` that replays `script` first on PATH, for `auto` only.
-function fakeClaude(run, script) {
-  const dir = join(run.root, 'fake');
-  const bin = join(dir, 'bin');
-  mkdirSync(bin, { recursive: true });
-  const scriptFile = join(dir, 'script.json');
-  writeFileSync(scriptFile, JSON.stringify(script));
-  writeFileSync(join(bin, 'claude'), `#!/bin/sh\nexec "${process.execPath}" "${fakeScript}" "$@"\n`, { mode: 0o755 });
-  writeFileSync(join(bin, 'claude.cmd'), `@"${process.execPath}" "${fakeScript}" %*\r\n`);
-  const env = { ...process.env, CLAUDE_CONFIG_DIR: join(run.root, 'config'), FAKE_CLAUDE: scriptFile };
-  // No real key or token reaches a test: one that needs them sets its own.
-  for (const key of ['ANTHROPIC_API_KEY', 'GH_TOKEN', 'GITHUB_TOKEN', 'UAT_GH_TOKEN']) delete env[key];
-  // Quota thresholds no scripted reading reaches, unless a test sets its own.
-  Object.assign(env, { UAT_MAX_FIVE_HOUR: '90', UAT_MAX_WEEKLY: '80' });
-  const pathKey = Object.keys(env).find((key) => key.toUpperCase() === 'PATH') ?? 'PATH';
-  env[pathKey] = `${bin}${delimiter}${env[pathKey] ?? ''}`;
-  const callsFile = join(dir, 'calls.jsonl');
-  const calls = () => (existsSync(callsFile) ? readFileSync(callsFile, 'utf8').trim().split('\n').map((line) => JSON.parse(line)) : []);
-  const isLiveness = (call) => call.prompt.startsWith('# UAT liveness check');
-  return {
-    env,
-    calls,
-    liveness: () => calls().filter(isLiveness),
-    sessions: () => calls().filter((call) => call.args.includes('stream-json') && !isLiveness(call)),
-    judgements: () => calls().filter((call) => !call.args.includes('stream-json')),
-  };
-}
+import { caseFile, fakeClaude, git, makeRun, runScript } from './uat-fixtures.mjs';
 
 function auto(run, fake, ...args) {
   const result = spawnSync(process.execPath, [runScript, 'auto', '--run', run.runDir, ...args], { encoding: 'utf8', env: fake.env });

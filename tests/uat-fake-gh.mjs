@@ -1,6 +1,6 @@
 // A fake `gh` for the UAT tests: it records each call and prints what the
 // test gave it. Not a test file itself. The tests put it on PATH as `gh` (see
-// fakeGh in uat-board.test.mjs), so no test reaches GitHub.
+// fakeGh in uat-fixtures.mjs), so no test reaches GitHub.
 //
 // It writes down the contract with the GitHub CLI that `run.mjs board` relies
 // on: `gh issue list --state open --limit 1000 --json number,title,body`, run

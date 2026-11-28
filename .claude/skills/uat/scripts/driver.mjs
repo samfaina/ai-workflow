@@ -765,16 +765,18 @@ function runStep(run, uatCase, brief) {
 
 // The quota thresholds, in percent of each window, from the flags or else the
 // environment. No default is committed, so a run without both does not start.
+// `command` names the command that needs them in the refusal: auto, or the
+// queue that passes them on to each auto it starts.
 const THRESHOLDS = [
   { window: 'five_hour', option: 'max-five-hour', variable: 'UAT_MAX_FIVE_HOUR' },
   { window: 'seven_day', option: 'max-weekly', variable: 'UAT_MAX_WEEKLY' },
 ];
-function thresholdsOf(options) {
+export function thresholdsOf(options, command = 'auto') {
   const passed = THRESHOLDS.map((threshold) => ({ ...threshold, given: options[threshold.option] ?? process.env[threshold.variable] ?? '' }));
   const missing = passed.filter(({ given }) => given === '');
   if (missing.length > 0) {
     const ways = missing.map(({ option, variable }) => `--${option} <pct> or ${variable}`).join(', and ');
-    throw new Refused(`auto needs a quota threshold for each window, in percent of it, and commits no default: pass ${ways}`);
+    throw new Refused(`${command} needs a quota threshold for each window, in percent of it, and commits no default: pass ${ways}`);
   }
   const thresholds = {};
   for (const { window, option, variable, given } of passed) {
