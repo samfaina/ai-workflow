@@ -371,6 +371,16 @@ async function post(url, path, body = {}) {
 
 const stateOf = async (url) => (await getJson(new URL('/api/state', url))).body;
 
+// The run the state shows waiting for the five-hour window, once one is.
+async function waitingRun(url) {
+  let waiting;
+  await until(async () => {
+    [waiting] = (await stateOf(url)).runs.filter((run) => run.waiting !== null);
+    return waiting !== undefined;
+  }, 'the wait for the five-hour window');
+  return waiting;
+}
+
 // Resolves once `ready()` holds, checking every 50 ms for up to a minute.
 async function until(ready, what) {
   for (const started = Date.now(); !(await ready()); await new Promise((resolve) => setTimeout(resolve, 50))) {
@@ -487,6 +497,10 @@ test('a start at another ref runs the batch in the worktree brought to that ref,
 
   assert.deepEqual([launched.ref, launched.commit, launched.exit], ['ticket', ticket, 0]);
   assert.deepEqual(claude.sessions().map((call) => call.prompt), ['/a-on-the-ticket']);
+  // The board serves the log of the run it started, by the name it gave.
+  const log = await getJson(new URL(`/api/log?run=${encodeURIComponent(started.body.run)}`, url));
+  assert.equal(log.status, 200, JSON.stringify(log.body));
+  assert.match(log.body.text, /"status": "done"/);
 });
 
 test('while an unattended run is under way, a start of a batch or of the queue is refused, naming that run, and a stop with no queue under way is refused', async (t) => {
@@ -539,11 +553,7 @@ test('the board starts the UAT queue with no cut-off, the state shows its run wa
 
   assert.equal(started.status, 200, JSON.stringify(started.body));
   assert.equal(started.body.status, 'started');
-  let waiting;
-  await until(async () => {
-    [waiting] = (await stateOf(url)).runs.filter((run) => run.waiting !== null);
-    return waiting !== undefined;
-  }, 'the wait for the five-hour window');
+  const waiting = await waitingRun(url);
   const resetsAt = Date.parse(waiting.waiting.until);
   // The fake rounds resetsAt up to its second, so it can lie up to a second
   // past an hour from now.
@@ -621,27 +631,32 @@ test('the state shows a run stopped at the weekly threshold or on a rate-limit e
 });
 
 test('the log endpoint returns a run\'s log from where the last read ended, as it grows', async (t) => {
-  const { url, held, claude } = await kitBoard(t, [caseFile('a', { order: 1 }), caseFile('b', { order: 2, from: { case: 'a' } })], (hold) => ({
-    turns: [{ text: 'Done a.', rateLimit: { five_hour: { utilization: 0.95, resetsIn: 1 } } }, { text: 'Done b.', waitFor: hold }],
+  // Over the threshold of 90 the fakes set, for an hour: the run waits before
+  // b however long a's judgement takes, and the stop ends that wait.
+  const { kit, url, claude } = await kitBoard(t, [caseFile('a', { order: 1 }), caseFile('b', { order: 2, from: { case: 'a' } })], () => ({
+    turns: [{ text: 'Done a.', rateLimit: { five_hour: { utilization: 0.95, resetsIn: 3600 } } }, { text: 'Done b.' }],
     judgements: [{ grade: pass }, { grade: pass }],
   }));
-  const started = await post(url, '/api/start', { cases: 'a,b' });
+  const started = await post(url, '/api/queue');
   assert.equal(started.status, 200, JSON.stringify(started.body));
-  const log = (from) => getJson(new URL(`/api/log?run=${encodeURIComponent(started.body.run)}&from=${from}`, url));
-  await until(() => claude.sessions().length === 2, 'the case session of b');
+  const waiting = await waitingRun(url);
+  const log = (from) => getJson(new URL(`/api/log?run=${encodeURIComponent(waiting.run)}&from=${from}`, url));
   const first = await log(0);
 
   assert.equal(first.status, 200, JSON.stringify(first.body));
   assert.match(first.body.text, /waiting until .* before case b/);
   assert.equal(first.body.next, Buffer.byteLength(first.body.text));
-  writeFileSync(held, '');
-  await ended(started.body.folder);
+  const stop = await post(url, '/api/stop');
+  assert.equal(stop.status, 200, JSON.stringify(stop.body));
+  await ended(waiting.folder);
+  await until(() => !existsSync(join(kit.target, 'queue.json')), 'the end of the queue');
+  assert.deepEqual(claude.sessions().map((call) => call.prompt), ['/a'], 'b never starts');
   const rest = await log(first.body.next);
   const whole = await log(0);
   const none = await log(whole.body.next);
 
   assert.equal(rest.body.from, first.body.next);
-  assert.match(rest.body.text, /"status": "done"/);
+  assert.match(rest.body.text, /"status": "stop-requested"/);
   assert.doesNotMatch(rest.body.text, /waiting until/, 'only what was written since');
   assert.equal(whole.body.text, `${first.body.text}${rest.body.text}`);
   assert.equal(none.body.text, '');
