@@ -330,12 +330,12 @@ async function kitBoard(t, cases, script) {
   const removals = [];
   const kit = makeQueueKit({ after: (removal) => removals.push(removal) }, cases);
   let board;
-  t.after(() => {
+  t.after(async () => {
     try {
-      board?.kill();
+      if (board) await stopBoard(board);
       killRuns(kit.target);
     } finally {
-      for (const removal of removals) removal();
+      for (const removal of removals) await removeWhenFree(removal);
     }
   });
   const held = join(kit.root, 'held');
@@ -343,6 +343,21 @@ async function kitBoard(t, cases, script) {
   const { output, child } = await startBoardFrom(t, kit.script, kitEnv(kit, claude));
   board = child;
   return { kit, claude, held, url: output.url, board };
+}
+
+// Runs `removal`, a temp folder's, and runs it again while Windows still holds
+// the folder for a process that is ending there, such as a queue just
+// stopped, for up to ten tries.
+async function removeWhenFree(removal) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      removal();
+      return;
+    } catch (error) {
+      if (!['EBUSY', 'EPERM', 'ENOTEMPTY'].includes(error.code) || attempt === 10) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+  }
 }
 
 // The environment of a kit's board: its fakes, its clone and its UAT_TARGET.
