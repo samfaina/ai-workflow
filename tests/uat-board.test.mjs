@@ -498,7 +498,9 @@ test('the board starts the UAT queue with no cut-off, the state shows its run wa
     return waiting !== undefined;
   }, 'the wait for the five-hour window');
   const resetsAt = Date.parse(waiting.waiting.until);
-  assert.ok(resetsAt > Date.now() + 3000 * 1000 && resetsAt <= Date.now() + 3600 * 1000, `until the window resets, in about an hour: ${waiting.waiting.until}`);
+  // The fake rounds resetsAt up to its second, so it can lie up to a second
+  // past an hour from now.
+  assert.ok(resetsAt > Date.now() + 3000 * 1000 && resetsAt <= Date.now() + 3601 * 1000,`until the window resets, in about an hour: ${waiting.waiting.until}`);
   assert.equal(waiting.waiting.what, 'before case b');
   assert.deepEqual({ by: waiting.by, ref: waiting.ref, alive: waiting.alive }, { by: 'queue', ref: 'main', alive: true });
   const { queue } = await stateOf(url);

@@ -72,7 +72,7 @@ import { refused, serveBoard } from './board.mjs';
 import { CUT_OFF, cutOffAt, STOP_REASONS, stopReason } from './clock.mjs';
 import { auto, needsGitHub, PAUSE_FILE, QUOTA_STOPS, requirePwsh, thresholdsOf } from './driver.mjs';
 import { caseFileOf, fingerprint, fixtureFile, readCase, skillFolderOf } from './fingerprint.mjs';
-import { LAUNCH_FILE, launchAuto, launchDetached, LOG_FILE, readLog } from './launch.mjs';
+import { LAUNCH_FILE, launchAuto, launchDetached, LOG_FILE, readLog, writeRecord } from './launch.mjs';
 import { logFolder } from './log-folder.mjs';
 import { Refused } from './refused.mjs';
 
@@ -1040,7 +1040,7 @@ function startQueue(target) {
   }
   child.unref();
   const startedAt = new Date().toISOString();
-  writeJson(join(target, QUEUE_FILE), { pid: child.pid, startedAt });
+  writeRecord(join(target, QUEUE_FILE), { pid: child.pid, startedAt });
   return { status: 'started', pid: child.pid, startedAt, log: join(target, QUEUE_LOG) };
 }
 
