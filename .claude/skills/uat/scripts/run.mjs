@@ -15,6 +15,7 @@
 //   node run.mjs due    [--cases-dir <dir>] [--release]
 //   node run.mjs status [--cases-dir <dir>] [--issues <file>] [--json]
 //   node run.mjs auto   --run <dir> [--source <repo>] [--cases a,b] [--cases-dir <dir>] [--judge-model <m>] [--max-five-hour <pct>] [--max-weekly <pct>]
+//   node run.mjs board  [--cases-dir <dir>] [--port <n>]
 //
 // Each command takes only the options on its line, and any other option is a
 // usage error that names it. These lines copy the usage lines of COMMANDS,
@@ -31,6 +32,10 @@
 // through the other commands, and resumes the run folder's state, or starts a
 // run there from --source. See driver.mjs.
 //
+// board serves the UAT board (board.mjs) on the loopback address, read-only:
+// the state `status --json` prints, with each batch's open issue as gh lists
+// them, and the runs under way in UAT_TARGET. It needs no --run either.
+//
 // Everything lives in the run folder, outside this repo, except what a run
 // changes in the case files (drift) and the UAT ledger, `ledger.json` beside
 // the cases folder, which report updates. The source repo is only ever read:
@@ -41,9 +46,10 @@
 
 import { spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { serveBoard } from './board.mjs';
 import { auto, needsGitHub, requirePwsh } from './driver.mjs';
 import { fingerprint, fixtureFile, skillFolderOf } from './fingerprint.mjs';
 import { logFolder } from './log-folder.mjs';
@@ -755,11 +761,117 @@ const plural = (count, noun, many = `${noun}s`) => `${count} ${count === 1 ? nou
 // in: an issue with a `state` other than open is left out.
 function status(options) {
   const casesDir = resolve(options['cases-dir'] ?? join(skillDir, 'cases'));
-  const release = latestRelease(casesDir);
-  const issues = options.issues ? readJson(options.issues) : null;
-  const stateAtCommit = { commit: git(casesDir, ['rev-parse', 'HEAD']), ...uatState(casesDir, { release, issues }) };
-  if (options.json) print(stateAtCommit);
-  else process.stdout.write(statusMarkdown(stateAtCommit));
+  const state = stateAtCommit(casesDir, options.issues ? readJson(options.issues) : null);
+  if (options.json) print(state);
+  else process.stdout.write(statusMarkdown(state));
+}
+
+// The state of UAT at the latest release tag, with the commit of the repo that
+// holds the cases: what `status` prints and the board serves.
+const stateAtCommit = (casesDir, issues) => ({
+  commit: git(casesDir, ['rev-parse', 'HEAD']),
+  ...uatState(casesDir, { release: latestRelease(casesDir), issues }),
+});
+
+// Each run under way among the run folders directly in `target`, oldest
+// first: a folder whose state.json holds a case without a result. For each,
+// the case it is on (current) and whether its step has started, the verdicts
+// so far, with the count of assertions each passed and failed when results/
+// holds its result (a skipped case has none), and the cases left after it.
+// The commands write these files in place, so the board may read one half
+// written: a run folder whose state.json it cannot read is left out of that
+// read, and a result it cannot read gives its verdict without the counts.
+function runsUnderWay(target) {
+  if (!target || !existsSync(target)) return [];
+  return readdirSync(target, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => runUnderWay(join(target, entry.name)))
+    .filter((run) => run !== null)
+    .sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1));
+}
+
+// The run in `runDir` as runsUnderWay lists it, or null when the folder holds
+// no run under way, or none the board can read.
+function runUnderWay(runDir) {
+  const { state: stateFile, step, result } = paths(runDir);
+  const state = readJsonOrNull(stateFile);
+  if (!Array.isArray(state?.cases) || typeof state.results !== 'object' || state.results === null) return null;
+  const [current, ...left] = state.cases.filter((id) => !state.results[id]);
+  if (current === undefined) return null;
+  const verdicts = state.cases.filter((id) => state.results[id]).map((id) => {
+    const { verdict, line } = state.results[id];
+    const assertions = readJsonOrNull(result(id))?.assertions;
+    if (!Array.isArray(assertions)) return { case: id, verdict, line };
+    return { case: id, verdict, line, assertions: { passed: assertions.filter((a) => a.ok).length, failed: assertions.filter((a) => !a.ok).length } };
+  });
+  return {
+    run: basename(runDir),
+    folder: runDir,
+    createdAt: state.createdAt,
+    cases: state.cases.length,
+    current: { case: current, started: existsSync(join(step(current), 'step.json')) },
+    verdicts,
+    left,
+  };
+}
+
+// The JSON in `file`, or null when there is none or it does not parse.
+function readJsonOrNull(file) {
+  try {
+    return readJson(file);
+  } catch {
+    return null;
+  }
+}
+
+// The UAT board: a read-only page on the loopback address, on --port or a free
+// port, that shows the state of UAT as `status` derives it and the runs under
+// way in UAT_TARGET. It prints its address and serves until it is stopped.
+async function board(options) {
+  const port = options.port ?? '0';
+  if (!/^\d+$/.test(port) || Number(port) > 65535) usage(`board --port takes a port number, or 0 for a free one, not ${port}`);
+  const casesDir = resolve(options['cases-dir'] ?? join(skillDir, 'cases'));
+  const lookUpIssues = openIssues(git(casesDir, ['rev-parse', '--show-toplevel']));
+  // The clone a copied /uat line names: UAT_SOURCE, or a placeholder to fill in.
+  const source = process.env.UAT_SOURCE;
+  const clone = !source ? '<clone>' : /\s/.test(source) ? `"${source}"` : source;
+  const withUatLine = (run) => ({ ...run, uat: `/uat ${clone} ${run.paste}` });
+  const readState = () => {
+    const { issues, error } = lookUpIssues();
+    const state = stateAtCommit(casesDir, issues);
+    return {
+      ...state,
+      batches: state.batches.map(withUatLine),
+      assisted: state.assisted.map(withUatLine),
+      ...(error === undefined ? {} : { issuesError: error }),
+      runs: runsUnderWay(process.env.UAT_TARGET),
+    };
+  };
+  print({ status: 'listening', url: await serveBoard({ port: Number(port), readState }) });
+}
+
+const GH_ISSUE_LIST = 'gh issue list --state open --limit 1000 --json number,title,body';
+const ISSUES_REUSED_FOR_MS = 60_000;
+
+// The open issues of the repo `repoDir` is a clone of, as `status --issues`
+// reads them, listed by gh at most once a minute: { issues }, or { issues:
+// null, error } when gh cannot list them. It only ever reads the tracker.
+function openIssues(repoDir) {
+  let last = null;
+  return () => {
+    if (last && Date.now() - last.at < ISSUES_REUSED_FOR_MS) return last.found;
+    // A fixed command line, through the shell so a gh.cmd on PATH runs too.
+    const result = spawnSync(GH_ISSUE_LIST, { cwd: repoDir, shell: true, encoding: 'utf8' });
+    let found;
+    try {
+      if (result.status !== 0) throw new Error((result.stderr || result.stdout || `${GH_ISSUE_LIST} exited ${result.status}`).trim());
+      found = { issues: JSON.parse(result.stdout) };
+    } catch (error) {
+      found = { issues: null, error: `${GH_ISSUE_LIST} failed: ${error.message}` };
+    }
+    last = { at: Date.now(), found };
+    return found;
+  };
 }
 
 // The Markdown of `status`, from the state of UAT and its commit: the progress
@@ -894,7 +1006,10 @@ const COMMANDS = {
   due: { action: due, usage: '[--cases-dir <dir>] [--release]' },
   status: { action: status, usage: '[--cases-dir <dir>] [--issues <file>] [--json]' },
   auto: { action: async (options) => print(await auto(options)), usage: '--run <dir> [--source <repo>] [--cases a,b] [--cases-dir <dir>] [--judge-model <m>] [--max-five-hour <pct>] [--max-weekly <pct>]' },
+  board: { action: board, usage: '[--cases-dir <dir>] [--port <n>]' },
 };
+// The commands that read no run folder of their own.
+const NO_RUN = ['due', 'status', 'board'];
 const usageLine = (command) => `node run.mjs ${command} ${COMMANDS[command].usage}`;
 const optionsOf = (command) => [...COMMANDS[command].usage.matchAll(/--([a-z-]+)/g)].map(([, name]) => name);
 
@@ -904,7 +1019,7 @@ try {
   const options = parseArgs(command, rest);
   const startsRuns = command === 'init' || command === 'auto';
   if (startsRuns && !options.run && process.env.UAT_TARGET) options.run = join(process.env.UAT_TARGET, today());
-  if (!options.run && command !== 'due' && command !== 'status') usage(startsRuns ? '--run <dir> is required, or the UAT_TARGET environment variable' : '--run <dir> is required');
+  if (!options.run && !NO_RUN.includes(command)) usage(startsRuns ? '--run <dir> is required, or the UAT_TARGET environment variable' : '--run <dir> is required');
   options.source ??= process.env.UAT_SOURCE;
   await COMMANDS[command].action(options);
 } catch (error) {
