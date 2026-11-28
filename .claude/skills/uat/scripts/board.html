@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UAT board</title>
+<!--
+  The UAT board's page, which `run.mjs board` serves. It is static: it reads
+  the state from the board's own endpoint, /api/state, every few seconds, and
+  calls nothing else. It is read-only: its one action copies a /uat line.
+-->
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #fafaf9; --fg: #1c1917; --muted: #57534e; --line: #e7e5e4; --card: #ffffff;
+    --accent: #2563eb; --bad: #b91c1c; --good: #15803d; --warn: #a16207; --code: #f5f5f4;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0c0a09; --fg: #f5f5f4; --muted: #a8a29e; --line: #292524; --card: #1c1917;
+      --accent: #60a5fa; --bad: #f87171; --good: #4ade80; --warn: #facc15; --code: #292524;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.5 system-ui, sans-serif; }
+  main { max-width: 64rem; margin: 0 auto; padding: 1.5rem 1rem 4rem; }
+  h1 { font-size: 1.5rem; margin: 0 0 .25rem; }
+  h2 { font-size: 1.15rem; margin: 2rem 0 .75rem; border-bottom: 1px solid var(--line); padding-bottom: .25rem; }
+  h3 { font-size: 1rem; margin: 0 0 .5rem; }
+  .meta, .muted { color: var(--muted); font-size: .875rem; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: .5rem; padding: .875rem 1rem; margin: 0 0 .75rem; }
+  .gate { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem 1.5rem; }
+  .bar { flex: 1 1 16rem; height: .5rem; background: var(--line); border-radius: .25rem; overflow: hidden; }
+  .bar > span { display: block; height: 100%; background: var(--good); }
+  .closed { color: var(--bad); font-weight: 600; }
+  .clear { color: var(--good); font-weight: 600; }
+  .notice { border-left: 3px solid var(--warn); }
+  ul { margin: .25rem 0 .5rem; padding-left: 1.25rem; }
+  code { font: .85em ui-monospace, monospace; background: var(--code); padding: .05rem .3rem; border-radius: .25rem; }
+  .line { display: flex; gap: .5rem; align-items: flex-start; margin: .375rem 0 0; }
+  .line code { flex: 1; padding: .375rem .5rem; overflow-wrap: anywhere; }
+  button { font: inherit; font-size: .8rem; padding: .3rem .7rem; border-radius: .25rem; border: 1px solid var(--line); background: var(--card); color: var(--fg); cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  .verdict-Pass { color: var(--good); }
+  .verdict-Fail, .verdict-Not\ proven { color: var(--bad); }
+  .error { color: var(--bad); }
+</style>
+</head>
+<body>
+<main>
+  <h1>UAT board</h1>
+  <p class="meta" id="meta">Reading the state of UAT…</p>
+  <div id="board"></div>
+</main>
+<script>
+'use strict';
+
+const REFRESH_MS = 5000;
+
+// An element with its attributes and children; text is always text, never HTML.
+function el(tag, attributes = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
+  for (const child of children.flat(Infinity)) if (child !== null && child !== undefined) node.append(child);
+  return node;
+}
+
+const plural = (count, noun, many = `${noun}s`) => `${count} ${count === 1 ? noun : many}`;
+const day = (iso) => iso.slice(0, 10);
+const issues = (numbers) => numbers.map((number) => `#${number}`).join(', ');
+
+const REASONS = {
+  new: 'new: no run in the ledger',
+  changed: 'changed since its last run',
+  'not-passed': 'its last run did not pass',
+  'upstream-due': 'a case it starts from is due',
+  'before-release': 'its pass predates the latest release',
+};
+
+function dueItem(entry) {
+  const lastRun = entry.lastRun ? `, last run ${day(entry.lastRun.date)}${entry.lastRun.issue === undefined ? '' : `, ${issues([entry.lastRun.issue])}`}` : '';
+  const assisted = entry.assisted ? `. Assisted: ${entry.assisted}` : '';
+  return el('li', {}, el('code', {}, entry.case), `: ${REASONS[entry.reason] ?? entry.reason}${lastRun}${assisted}`);
+}
+
+function copyButton(text) {
+  const button = el('button', { type: 'button', title: 'Copy this line' }, 'Copy');
+  button.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      button.textContent = 'Copied';
+    } catch {
+      button.textContent = 'Select it and copy';
+    }
+    setTimeout(() => { button.textContent = 'Copy'; }, 2000);
+  });
+  return button;
+}
+
+function tracking(run) {
+  if (run.tracking === null) return 'Tracking issue: not looked up.';
+  return run.tracking.length === 0 ? 'Tracking issue: none open.' : `Tracking issue: ${issues(run.tracking)}`;
+}
+
+// A batch, or an assisted run: the same fields, and a token line for a batch.
+function runCard(run, index, { batch }) {
+  return el('div', { class: 'card' },
+    el('h3', {}, `${index + 1}. From `, el('code', {}, run.cases[0]), `, ${plural(run.cases.length, 'case')}`),
+    el('ul', {},
+      el('li', {}, tracking(run)),
+      batch ? el('li', {}, el('code', {}, 'UAT_GH_TOKEN'), run.needsToken ? ': needed, since a case runs gh or reaches GitHub.' : ': not needed.') : null,
+      el('li', {}, 'Due:', el('ul', {}, run.due.map(dueItem))),
+      run.runsToo.length === 0 ? null : el('li', {}, 'Runs too, for the restore points the due cases start from: ', run.runsToo.join(', ')),
+    ),
+    batch ? el('div', { class: 'line' }, el('code', {}, run.line), copyButton(run.line)) : null,
+    el('div', { class: 'line' }, el('code', {}, run.uat), copyButton(run.uat)),
+  );
+}
+
+function runUnderWay(run) {
+  const done = run.verdicts.length;
+  return el('div', { class: 'card' },
+    el('h3', {}, el('code', {}, run.run), ` — ${done} of ${run.cases} cases done`),
+    el('p', { class: 'muted' }, `${run.folder}, started ${run.createdAt}`),
+    el('ul', {},
+      el('li', {}, 'On ', el('code', {}, run.on.case), run.on.started ? ': its step is under way.' : ': not started yet.'),
+      done === 0 ? null : el('li', {}, 'Verdicts so far:', el('ul', {}, run.verdicts.map((v) => el('li', {},
+        el('code', {}, v.case), ': ', el('strong', { class: `verdict-${v.verdict}` }, v.verdict),
+        v.assertions ? ` (${v.assertions.passed} assertions passed, ${v.assertions.failed} failed)` : '',
+        `. ${v.line}`,
+      )))),
+      el('li', {}, run.left.length === 0 ? 'No case left after it.' : `Left: ${run.left.join(', ')}`),
+    ),
+  );
+}
+
+function render(state) {
+  const passed = state.passed.length;
+  const since = state.release ? `since the latest release tag, ${state.release.name}` : 'for what they hold now, and there is no release tag yet';
+  const gate = state.gate === 'clear'
+    ? el('span', { class: 'clear' }, 'The release gate is clear: no case is due.')
+    : el('span', { class: 'closed' }, `The release gate is closed: ${plural(state.due.length, 'case')} ${state.due.length === 1 ? 'is' : 'are'} due.`);
+  const percent = state.cases === 0 ? 0 : Math.round((passed / state.cases) * 100);
+  return [
+    el('div', { class: 'card gate' },
+      el('span', {}, el('strong', {}, `${passed} of ${state.cases}`), ` UAT cases have passed ${since}.`),
+      el('div', { class: 'bar', role: 'img', 'aria-label': `${percent}% passed` }, el('span', { style: `width: ${percent}%` })),
+      gate,
+    ),
+    state.issuesError ? el('div', { class: 'card notice' }, 'Tracking issues were not looked up: ', el('code', {}, state.issuesError)) : null,
+    el('h2', {}, 'Runs under way'),
+    state.runs.length === 0 ? el('p', { class: 'muted' }, 'No run is under way in UAT_TARGET.') : state.runs.map(runUnderWay),
+    el('h2', {}, 'UAT batches'),
+    state.batches.length === 0
+      ? el('p', { class: 'muted' }, 'No batch is due.')
+      : [el('p', { class: 'muted' }, `${plural(state.batches.length, 'batch', 'batches')}, in run order. Each runs in a run folder of its own, unattended with auto or with /uat.`), state.batches.map((run, i) => runCard(run, i, { batch: true }))],
+    el('h2', {}, 'Assisted UAT cases'),
+    state.assisted.length === 0
+      ? el('p', { class: 'muted' }, 'No assisted case is due.')
+      : [el('p', { class: 'muted' }, `${plural(state.assisted.length, 'run')}, in run order, grouped as batches are. Each runs only with a person, through /uat.`), state.assisted.map((run, i) => runCard(run, i, { batch: false }))],
+    el('h2', {}, 'Passed'),
+    el('details', {}, el('summary', {}, `${plural(passed, 'case')} passed`),
+      el('ul', {}, state.passed.map((entry) => el('li', {}, el('code', {}, entry.case), `: Pass on ${day(entry.date)}${entry.issue === undefined ? '' : `, ${issues([entry.issue])}`}`))),
+    ),
+  ];
+}
+
+// Keeps what the person opened open across a refresh.
+function openDetails() {
+  return [...document.querySelectorAll('details')].map((details) => details.open);
+}
+
+async function refresh() {
+  const meta = document.getElementById('meta');
+  try {
+    const response = await fetch('/api/state');
+    const state = await response.json();
+    if (!response.ok) throw new Error(state.message ?? `the board answered ${response.status}`);
+    const opened = openDetails();
+    document.getElementById('board').replaceChildren(...render(state).flat(Infinity).filter(Boolean));
+    document.querySelectorAll('details').forEach((details, i) => { details.open = opened[i] ?? false; });
+    meta.textContent = `Built from commit ${state.commit}. Read at ${new Date().toLocaleTimeString()}, every ${REFRESH_MS / 1000} seconds.`;
+    meta.classList.remove('error');
+  } catch (error) {
+    meta.textContent = `Could not read the state: ${error.message}`;
+    meta.classList.add('error');
+  }
+  setTimeout(refresh, REFRESH_MS);
+}
+
+refresh();
+</script>
+</body>
+</html>
