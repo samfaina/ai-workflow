@@ -6,7 +6,7 @@
 
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import test from 'node:test';
 
@@ -46,6 +46,17 @@ test('the queue refuses to start without both quota thresholds, before it makes 
   assert.match(neither.output.message, /queue needs a quota threshold for each window.*--max-five-hour <pct> or UAT_MAX_FIVE_HOUR, and --max-weekly <pct> or UAT_MAX_WEEKLY/);
   assert.equal(weeklyOnly.status, 1, weeklyOnly.report);
   assert.match(weeklyOnly.output.message, /pass --max-weekly <pct> or UAT_MAX_WEEKLY$/);
+  assert.deepEqual(readdirSync(kit.target), []);
+});
+
+test('the queue takes its cut-off as a time of day, hh:mm, and any other is a usage error', (t) => {
+  const kit = makeQueueKit(t, [caseFile('a', { order: 1 })]);
+  const { env } = queueEnv(kit, { turns: [], judgements: [] });
+
+  const refused = queue(kit, env, '--cut-off', '6am');
+
+  assert.equal(refused.status, 2, refused.report);
+  assert.match(refused.report, /queue --cut-off takes a time of day as hh:mm, such as 06:00, not 6am/);
   assert.deepEqual(readdirSync(kit.target), []);
 });
 
@@ -180,7 +191,7 @@ function killTree(child) {
   return exited;
 }
 
-test('the queue refuses to start while another unattended run is under way, naming it, and a run whose process died is not under way', async (t) => {
+test('the queue refuses to start while another unattended run is under way, naming it, and a run whose process died is not under way: the next queue resumes it', async (t) => {
   const kit = makeQueueKit(t, [caseFile('a', { order: 1 })]);
   // A file no one writes: the first run's case session lasts until it is killed.
   const never = join(kit.root, 'never');
@@ -204,6 +215,259 @@ test('the queue refuses to start while another unattended run is under way, nami
   const after = queue(kit, env);
 
   assert.equal(after.status, 0, after.report);
-  assert.deepEqual(after.output.runs.map((run) => basename(run.folder)), [`${name}-2`]);
+  // Its step, left without a result, starts again from its restore point.
+  assert.deepEqual(after.output.runs.map((run) => [basename(run.folder), run.resumed]), [[name, true]]);
   assert.deepEqual(claude.sessions().map((call) => call.prompt), ['/a', '/a']);
+});
+
+// `run.mjs queue` as a process that keeps running: resolves as `queue` does,
+// once it exits.
+function startQueue(kit, env, ...args) {
+  const child = spawn(process.execPath, [kit.script, 'queue', ...args], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  let stdout = '';
+  let stderr = '';
+  child.stdout.on('data', (chunk) => (stdout += chunk));
+  child.stderr.on('data', (chunk) => (stderr += chunk));
+  return new Promise((resolve) => {
+    child.on('close', (status) => {
+      let output = null;
+      try {
+        output = JSON.parse(stdout);
+      } catch {
+        // Left null: the test asserts on status and stdout instead.
+      }
+      resolve({ status, output, report: `${stdout}${stderr}` });
+    });
+  });
+}
+
+// The clock the queue and the runs it starts read, injected through
+// UAT_CLOCK: a file holding the time it is, which the test moves.
+function injectedClock(kit, env) {
+  const file = join(kit.root, 'clock');
+  return { env: { ...env, UAT_CLOCK: file }, set: (date) => writeFileSync(file, date.toISOString()) };
+}
+
+const prompts = (claude) => claude.sessions().map((call) => call.prompt);
+
+test('past its cut-off the queue starts no new case and leaves the batch under way to resume, and the next queue resumes it first, not as an unreviewed run', async (t) => {
+  const kit = makeQueueKit(t, [caseFile('a', { order: 1 }), caseFile('b', { order: 2, from: { case: 'a' } }), caseFile('c', { order: 3 })]);
+  // The case session of a lasts until the test has moved the clock past the cut-off.
+  const moved = join(kit.root, 'moved');
+  const { claude, env } = queueEnv(kit, { turns: [{ text: 'Done a.', waitFor: moved }, { text: 'Done b.' }, { text: 'Done c.' }], judgements: [{ grade: pass }, { grade: pass }, { grade: pass }] });
+  const clock = injectedClock(kit, env);
+  clock.set(new Date(2026, 0, 2, 1, 0));
+
+  const night = startQueue(kit, clock.env, '--cut-off', '06:00');
+  await until(() => claude.sessions().length === 1, 'the case session of a');
+  clock.set(new Date(2026, 0, 2, 6, 1));
+  writeFileSync(moved, '');
+  const cut = await night;
+
+  assert.equal(cut.status, 0, cut.report);
+  assert.equal(cut.output.status, 'cut-off');
+  assert.deepEqual(prompts(claude), ['/a'], 'b and c never start');
+  const [{ folder, cases }] = cut.output.runs;
+  assert.deepEqual(cases, ['a', 'b']);
+  assert.deepEqual(Object.keys(readJson(join(folder, 'state.json')).results), ['a'], 'the batch is left under way');
+  assert.equal(existsSync(join(folder, 'summary.md')), false, 'its report has not run');
+
+  // Still past the cut-off: no case starts, and the batch stays as it was.
+  const late = queue(kit, clock.env, '--cut-off', '06:00');
+
+  assert.equal(late.status, 0, late.report);
+  assert.equal(late.output.status, 'cut-off');
+  assert.deepEqual(late.output.runs, []);
+  assert.deepEqual(prompts(claude), ['/a']);
+
+  // The next night resumes the batch from its restore point, then runs the next one.
+  clock.set(new Date(2026, 0, 3, 1, 0));
+  const next = queue(kit, clock.env, '--cut-off', '06:00');
+
+  assert.equal(next.status, 0, next.report);
+  assert.equal(next.output.status, 'done');
+  assert.deepEqual(prompts(claude), ['/a', '/b', '/c']);
+  assert.deepEqual(next.output.runs.map((run) => ({ folder: run.folder, cases: run.cases, resumed: run.resumed })), [
+    { folder, cases: ['a', 'b'], resumed: true },
+    { folder: next.output.runs[1].folder, cases: ['c'], resumed: false },
+  ]);
+  assert.deepEqual(readJson(join(folder, 'state.json')).results.b.verdict, 'Pass');
+  assert.equal(existsSync(join(folder, 'summary.md')), true);
+});
+
+test('the cut-off is the occurrence of its time of day nearest to the start: a queue started at 07:00 with 06:00 starts nothing, and one started at 23:00 runs until the next morning', (t) => {
+  const kit = makeQueueKit(t, [caseFile('a', { order: 1 })]);
+  const { claude, env } = queueEnv(kit, { turns: [{ text: 'Done.' }], judgements: [{ grade: pass }] });
+  const clock = injectedClock(kit, env);
+
+  clock.set(new Date(2026, 0, 2, 7, 0));
+  const morning = queue(kit, clock.env, '--cut-off', '06:00');
+  clock.set(new Date(2026, 0, 2, 23, 0));
+  const evening = queue(kit, clock.env, '--cut-off', '06:00');
+
+  assert.equal(morning.status, 0, morning.report);
+  assert.equal(morning.output.status, 'cut-off');
+  assert.equal(evening.status, 0, evening.report);
+  assert.equal(evening.output.status, 'done');
+  assert.deepEqual(prompts(claude), ['/a']);
+});
+
+test('a stop request ends the queue after the current case, and is honoured once: the next queue resumes the batch it left', async (t) => {
+  const kit = makeQueueKit(t, [caseFile('a', { order: 1 }), caseFile('b', { order: 2, from: { case: 'a' } })]);
+  const requested = join(kit.root, 'requested');
+  const { claude, env } = queueEnv(kit, { turns: [{ text: 'Done a.', waitFor: requested }, { text: 'Done b.' }], judgements: [{ grade: pass }, { grade: pass }] });
+  const stopRequest = join(kit.target, 'stop-request.json');
+  // A request left from an earlier queue stops no new one.
+  writeFileSync(stopRequest, '{}');
+
+  const running = startQueue(kit, env);
+  await until(() => claude.sessions().length === 1, 'the case session of a');
+  writeFileSync(stopRequest, JSON.stringify({ at: new Date().toISOString() }));
+  writeFileSync(requested, '');
+  const stopped = await running;
+
+  assert.equal(stopped.status, 0, stopped.report);
+  assert.equal(stopped.output.status, 'stop-requested');
+  assert.deepEqual(prompts(claude), ['/a'], 'b never starts');
+  const [{ folder }] = stopped.output.runs;
+  assert.ok(stopped.output.message.includes(folder), `names the run left under way: ${stopped.output.message}`);
+  assert.deepEqual(Object.keys(readJson(join(folder, 'state.json')).results), ['a']);
+  assert.equal(existsSync(stopRequest), false, 'the request goes once honoured');
+
+  const next = queue(kit, env);
+
+  assert.equal(next.status, 0, next.report);
+  assert.equal(next.output.status, 'done');
+  assert.deepEqual(prompts(claude), ['/a', '/b']);
+  assert.deepEqual(next.output.runs.map((run) => [run.folder, run.resumed]), [[folder, true]]);
+});
+
+test('a stop request ends a wait for the five-hour window before the next case, without waiting for it to reset', async (t) => {
+  const kit = makeQueueKit(t, [caseFile('a', { order: 1 }), caseFile('b', { order: 2, from: { case: 'a' } })]);
+  // Over the threshold of 90 the fakes set, for an hour.
+  const overFiveHour = { five_hour: { utilization: 0.95, resetsIn: 3600 } };
+  const { claude, env } = queueEnv(kit, { turns: [{ text: 'Done a.', rateLimit: overFiveHour }, { text: 'Done b.' }], judgements: [{ grade: pass }, { grade: pass }] });
+
+  const running = startQueue(kit, env);
+  const log = () => {
+    const [name] = readdirSync(kit.target).filter((entry) => /^\d{8}-a$/.test(entry));
+    return name && existsSync(join(kit.target, name, 'run.log')) ? readFileSync(join(kit.target, name, 'run.log'), 'utf8') : '';
+  };
+  await until(() => /waiting until .* before case b/.test(log()), 'the wait before b');
+  writeFileSync(join(kit.target, 'stop-request.json'), '{}');
+  const stopped = await running;
+
+  assert.equal(stopped.status, 0, stopped.report);
+  assert.equal(stopped.output.status, 'stop-requested');
+  assert.deepEqual(prompts(claude), ['/a']);
+});
+
+const fail ={ verdict: 'Fail', line: 'The skill skipped a step.', judge: [], findings: [] };
+
+// The review of the queue's runs: what the worktree holds, with `change`,
+// committed there and merged into main.
+function review(worktree, change = () => {}) {
+  change();
+  git(worktree, 'add', '-A');
+  git(worktree, 'commit', '-q', '--allow-empty', '-m', 'the review of the runs');
+  git(worktree, 'push', '-q', 'origin', 'HEAD:main');
+}
+
+// `run.mjs` with `args`, from the kit checkout: its exit status and its JSON.
+function runMjs(kit, env, ...args) {
+  const result = spawnSync(process.execPath, [kit.script, ...args], { encoding: 'utf8', env });
+  return { status: result.status, output: JSON.parse(result.stdout || 'null'), report: `${result.stdout}${result.stderr}` };
+}
+
+const passedOver = (result) => result.output.passedOver.map(({ cases, reason }) => ({ cases, reason }));
+
+test('the queue passes over a batch whose last run did not pass, and names it with why, until it is retried or one of its cases changes, but not after a commit to main alone', (t) => {
+  const kit = makeQueueKit(t, [caseFile('a', { order: 1 }), caseFile('c', { order: 2, assisted: 'it reads the terminal' })]);
+  const { claude, env } = queueEnv(kit, {
+    turns: [{ text: 'Done a.' }, { text: 'Done a again.' }, { text: 'Done a changed.' }],
+    judgements: [{ grade: fail }, { grade: fail }, { grade: pass }],
+  });
+  const first = queue(kit, env);
+  assert.equal(first.status, 0, first.report);
+  const { worktree, runs: [{ folder }] } = first.output;
+  assert.deepEqual(passedOver(first), [{ cases: ['c'], reason: 'assisted' }]);
+  review(worktree);
+
+  const failed = queue(kit, env);
+
+  assert.equal(failed.status, 0, failed.report);
+  assert.deepEqual(failed.output.runs, []);
+  assert.deepEqual(passedOver(failed), [{ cases: ['a'], reason: 'failed' }, { cases: ['c'], reason: 'assisted' }]);
+  const [why] = failed.output.passedOver;
+  assert.equal(why.lastRun.date, readJson(join(folder, 'state.json')).createdAt);
+  assert.ok(why.why.includes(`retry --run ${folder}`), `says how to retry it: ${why.why}`);
+  assert.match(failed.output.passedOver[1].why, /it reads the terminal/);
+
+  // A commit to main alone does not make it eligible.
+  review(worktree, () => writeFileSync(join(worktree, 'notes.md'), 'a fix elsewhere\n'));
+  const moved = queue(kit, env);
+
+  assert.equal(moved.status, 0, moved.report);
+  assert.deepEqual(moved.output.runs, []);
+  assert.deepEqual(passedOver(moved), [{ cases: ['a'], reason: 'failed' }, { cases: ['c'], reason: 'assisted' }]);
+
+  // A retry does, once: its run fails again, and that failure waits for a retry of its own.
+  const retried = runMjs(kit, env, 'retry', '--run', folder);
+  assert.equal(retried.status, 0, retried.report);
+  const again = queue(kit, env);
+
+  assert.equal(again.status, 0, again.report);
+  assert.deepEqual(again.output.runs.map((run) => run.cases), [['a']]);
+  assert.deepEqual(passedOver(again), [{ cases: ['c'], reason: 'assisted' }]);
+  review(worktree);
+  assert.deepEqual(passedOver(queue(kit, env)), [{ cases: ['a'], reason: 'failed' }, { cases: ['c'], reason: 'assisted' }]);
+
+  // So does a change to the fingerprint of one of its cases.
+  review(worktree, () => writeFileSync(join(worktree, '.claude', 'skills', 'uat', 'cases', 'a.json'), JSON.stringify(caseFile('a', { order: 1, command: '/a changed' }))));
+  const changed = queue(kit, env);
+
+  assert.equal(changed.status, 0, changed.report);
+  assert.deepEqual(changed.output.runs.map((run) => run.cases), [['a']]);
+  assert.deepEqual(prompts(claude), ['/a', '/a', '/a changed']);
+});
+
+// A queue's run of the batch a, b whose process died after its last case,
+// before its report: its summary is gone, as if report never ran, and so is
+// the ledger change that report left in the worktree.
+function crashedBeforeReport(t) {
+  const kit = makeQueueKit(t, [caseFile('a', { order: 1 }), caseFile('b', { order: 2, from: { case: 'a' } })]);
+  // A third turn, for a test that runs a again.
+  const { claude, env } = queueEnv(kit, { turns: [{ text: 'Done a.' }, { text: 'Done b.' }, { text: 'Done a again.' }], judgements: [{ grade: pass }, { grade: pass }, { grade: pass }] });
+  const first = queue(kit, env);
+  assert.equal(first.status, 0, first.report);
+  const { worktree, runs: [{ folder }] } = first.output;
+  rmSync(join(folder, 'summary.md'));
+  git(worktree, 'checkout', '-q', '--', '.');
+  git(worktree, 'clean', '-q', '-f', '--', '.');
+  return { kit, claude, env, worktree, folder };
+}
+
+test('a run that crashed after its last case, before its report, is resumed, and only its report runs', (t) => {
+  const { kit, claude, env, folder } = crashedBeforeReport(t);
+
+  const next = queue(kit, env);
+
+  assert.equal(next.status, 0, next.report);
+  assert.deepEqual(next.output.runs.map((run) => [run.folder, run.resumed]), [[folder, true]]);
+  assert.deepEqual(prompts(claude), ['/a', '/b'], 'no case runs again');
+  assert.equal(existsSync(join(folder, 'summary.md')), true);
+});
+
+test('a run cut short that holds a case main no longer holds is passed over, named with why, and blocks no batch', (t) => {
+  const { kit, env, worktree, folder } = crashedBeforeReport(t);
+  review(worktree, () => rmSync(join(worktree, '.claude', 'skills', 'uat', 'cases', 'b.json')));
+
+  const next = queue(kit, env);
+
+  assert.equal(next.status, 0, next.report);
+  assert.equal(next.output.status, 'done');
+  assert.deepEqual(next.output.runs.map((run) => run.cases), [['a']], 'a, which has no pass on main, runs in a run folder of its own');
+  assert.notEqual(next.output.runs[0].folder, folder);
+  assert.deepEqual(passedOver(next), [{ cases: ['a', 'b'], reason: 'cases-gone' }]);
+  assert.ok(next.output.passedOver[0].why.includes(folder), next.output.passedOver[0].why);
 });

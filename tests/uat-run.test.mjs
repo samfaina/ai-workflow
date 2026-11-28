@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import test from 'node:test';
 
@@ -686,6 +686,46 @@ test('report writes a ledger entry for every case with a result, and the issue t
   }
 });
 
+test('a ledger entry holds the fingerprint and the kit commit of when its case was recorded, so a change after it ran is not taken for tested', (t) => {
+  const kit = makeKit(t);
+  const a = caseFile('a', { order: 1 });
+  const run = makeRun(t, [a, caseFile('b', { order: 2 })], { script: kit.script });
+  const asRun = makeRun(t, [a]);
+  runCases(asRun, pass());
+  asRun.cli('report');
+  runCases(run, pass());
+  // A resumed run reads the case files and runs the kit as they are when it resumes.
+  run.writeCase({ ...a, title: 'renamed after it ran' });
+  writeFileSync(join(kit.dir, 'later.txt'), 'a later commit\n');
+  git(kit.dir, 'add', '-A');
+  git(kit.dir, 'commit', '-q', '-m', 'later');
+  const later = git(kit.dir, 'rev-parse', 'HEAD');
+  runCases(run, pass());
+
+  run.cli('report');
+
+  const ledger = run.ledger();
+  assert.equal(ledger.a.fingerprint, asRun.ledger().a.fingerprint, 'the case as it ran');
+  assert.equal(ledger.a.kitCommit, kit.commit);
+  assert.equal(ledger.b.kitCommit, later);
+  assert.deepEqual(reasons(run.due().output), { a: 'changed' });
+});
+
+test('a run whose case file is gone refuses, naming the case and its folder, instead of crashing', (t) => {
+  const run = makeRun(t, [caseFile('a', { order: 1 }), caseFile('b', { order: 2 })]);
+  runCases(run, pass());
+  rmSync(join(run.casesDir, 'b.json'));
+
+  const next = run.cli('next');
+  const report = run.cli('report');
+
+  for (const refused of [next, report]) {
+    assert.equal(refused.status, 1, refused.stdout + refused.stderr);
+    assert.equal(refused.output.status, 'refused');
+    assert.match(refused.output.message, /no case file b\.json in .*cases: the run holds b/);
+  }
+});
+
 test('without --issue a ledger entry names no issue', (t) => {
   const run = makeRun(t, [caseFile('a')]);
   runCases(run, pass());
@@ -713,52 +753,44 @@ test('report keeps the entry of a case outside the run, and of a case this run s
   assert.deepEqual(ledger.outside, before.outside);
 });
 
+// The fingerprint the ledger holds for `uatCase` once it has run and been
+// reported, with `fixtures` beside its cases folder, its file holding `text`
+// when given, and the step's working copy.
+function ledgerFingerprint(t, uatCase, { fixtures = {}, text } = {}) {
+  const run = makeRun(t, [uatCase], { fixtures });
+  if (text !== undefined) writeFileSync(join(run.casesDir, `${uatCase.id}.json`), text);
+  const [workdir] = runCases(run, pass());
+  run.cli('report');
+  return { fingerprint: run.ledger()[uatCase.id].fingerprint, workdir };
+}
+
 test('the fingerprint changes with a case field or a fixture it copies, and not with line endings alone', (t) => {
   const withFixture = caseFile('a', { setup: [{ copy: 'fixtures/review.md', to: 'review.md' }] });
-  const run = makeRun(t, [withFixture], { fixtures: { 'fixtures/review.md': 'Proven defects: 0\n', 'fixtures/other.md': 'other\n' } });
-  const [workdir] = runCases(run, pass());
-  const fingerprintAfter = (change) => {
-    change();
-    run.cli('report');
-    return run.ledger().a.fingerprint;
-  };
-  const caseText = readFileSync(join(run.casesDir, 'a.json'), 'utf8');
+  const fixtures = { 'fixtures/review.md': 'Proven defects: 0\n', 'fixtures/other.md': 'other\n' };
+  const fingerprintWith = (options) => ledgerFingerprint(t, options.uatCase ?? withFixture, { ...options, fixtures: { ...fixtures, ...options.fixtures } }).fingerprint;
   const crlf = (text) => text.replace(/\n/g, '\r\n');
 
-  const first = fingerprintAfter(() => {});
+  const { fingerprint: first, workdir } = ledgerFingerprint(t, withFixture, { fixtures });
   assert.equal(readFileSync(join(workdir, 'review.md'), 'utf8'), 'Proven defects: 0\n', 'the step copied the fixture');
-  assert.equal(fingerprintAfter(() => writeFileSync(join(run.casesDir, 'a.json'), crlf(caseText))), first);
-  assert.equal(fingerprintAfter(() => run.writeFixture('fixtures/review.md', crlf('Proven defects: 0\n'))), first);
-  assert.equal(fingerprintAfter(() => run.writeFixture('fixtures/other.md', 'changed\n')), first, 'a fixture the case does not copy');
+  assert.equal(fingerprintWith({ text: crlf(`${JSON.stringify(withFixture, null, 2)}\n`) }), first);
+  assert.equal(fingerprintWith({ fixtures: { 'fixtures/review.md': crlf('Proven defects: 0\n') } }), first);
+  assert.equal(fingerprintWith({ fixtures: { 'fixtures/other.md': 'changed\n' } }), first, 'a fixture the case does not copy');
 
-  const fixtureChanged = fingerprintAfter(() => run.writeFixture('fixtures/review.md', 'Proven defects: 1\n'));
+  const fixtureChanged = fingerprintWith({ fixtures: { 'fixtures/review.md': 'Proven defects: 1\n' } });
   assert.notEqual(fixtureChanged, first);
-  const caseChanged = fingerprintAfter(() => run.writeCase({ ...withFixture, title: 'renamed' }));
+  const caseChanged = fingerprintWith({ uatCase: { ...withFixture, title: 'renamed' }, fixtures: { 'fixtures/review.md': 'Proven defects: 1\n' } });
   assert.notEqual(caseChanged, fixtureChanged);
 });
 
 test('the fingerprint does not change with the case\'s order alone, since inserting a case renumbers every later one', (t) => {
   const numbered = caseFile('a', { order: 3 });
-  const run = makeRun(t, [numbered]);
-  runCases(run, pass());
-  run.cli('report');
-  const first = run.ledger().a.fingerprint;
 
-  run.writeCase({ ...numbered, order: 4 });
-  run.cli('report');
-
-  assert.equal(run.ledger().a.fingerprint, first);
+  assert.equal(ledgerFingerprint(t, { ...numbered, order: 4 }).fingerprint, ledgerFingerprint(t, numbered).fingerprint);
 });
 
 test('the fingerprint counts what the case file parses to, not its formatting, and keeps the order of its keys', (t) => {
   const original = caseFile('a', { setup: [{ write: 'note.md', text: 'x\n' }] });
-  const run = makeRun(t, [original]);
-  runCases(run, pass());
-  const fingerprintAfter = (text) => {
-    writeFileSync(join(run.casesDir, 'a.json'), text);
-    run.cli('report');
-    return run.ledger().a.fingerprint;
-  };
+  const fingerprintAfter = (text) => ledgerFingerprint(t, original, { text }).fingerprint;
 
   const first = fingerprintAfter(JSON.stringify(original, null, 2) + '\n');
   assert.equal(fingerprintAfter(JSON.stringify(original)), first, 'no indentation');
@@ -797,6 +829,29 @@ test('report refuses an issue that is not a number', (t) => {
 
   assert.equal(run.cli('report', '--issue', '#42').status, 2);
   assert.equal(existsSync(run.ledgerFile), false);
+});
+
+test('retry records a retry in the folder of a finished run that did not pass, and refuses a run under way or one that passed', (t) => {
+  const failed = makeRun(t, [caseFile('a'), caseFile('b')]);
+  runCases(failed, fail);
+  const underWay = failed.cli('retry');
+  runCases(failed, pass());
+  failed.cli('report');
+  const passed = makeRun(t, [caseFile('a')]);
+  runCases(passed, pass());
+  passed.cli('report');
+
+  const retried = failed.cli('retry');
+  const refused = passed.cli('retry');
+
+  assert.equal(underWay.status, 1, underWay.stdout);
+  assert.match(underWay.output.message, /has not finished.*the queue resumes it/);
+  assert.equal(retried.status, 0, retried.stdout);
+  assert.deepEqual(retried.output.cases, ['a']);
+  assert.ok(existsSync(join(failed.runDir, 'retry.json')));
+  assert.equal(refused.status, 1, refused.stdout);
+  assert.match(refused.output.message, /nothing to retry/);
+  assert.equal(existsSync(join(passed.runDir, 'retry.json')), false);
 });
 
 test('without --cases a run takes every case file, in the order they declare', (t) => {
@@ -1243,7 +1298,7 @@ test('the usage message lists each command with the options it takes, as the scr
   const listed = result.stderr.split('\n').filter((line) => line.trim().startsWith('node run.mjs ')).map(squeeze);
 
   assert.equal(result.status, 2);
-  assert.equal(header.length, 14);
+  assert.equal(header.length, 15);
   assert.deepEqual(listed, header);
 });
 
@@ -1461,7 +1516,7 @@ test('status --json prints the state status renders: the same batches, gate, tok
     due: [{ case: 'point', reason: 'changed' }, { case: 'session', reason: 'upstream-due' }, { case: 'github', reason: 'not-passed' }],
     gate: 'closed',
     batches: [
-      { cases: ['root', 'point'], due: [{ case: 'point', reason: 'changed' }], runsToo: ['root'], paste: '--cases root,point', line: `${auto} --cases root,point`, tracking: [7], needsToken: false },
+      { cases: ['root', 'point'], due: [{ case: 'point', reason: 'changed' }], runsToo: ['root'], paste: '--cases root,point', line: `${auto} --cases root,point`, tracking: [7], needsToken: false, failedRun: null },
       {
         cases: ['github'],
         due: [{ case: 'github', reason: 'not-passed', lastRun: { date: '2026-11-18T10:00:00.000Z', issue: 126 } }],
@@ -1470,6 +1525,7 @@ test('status --json prints the state status renders: the same batches, gate, tok
         line: `${auto} --cases github`,
         tracking: [],
         needsToken: true,
+        failedRun: { date: '2026-11-18T10:00:00.000Z', issue: 126, cases: ['github'] },
       },
     ],
     assisted: [
@@ -1489,7 +1545,8 @@ test('status --json prints the state status renders: the same batches, gate, tok
   const state = json.output;
   assert.equal(progressOf(markdown), `**${state.passed.length} of ${state.cases}** UAT cases have passed since the latest release tag, \`${state.release.name}\`. The release gate is **${state.gate}**: 3 cases are due.`);
   const dueLine = (entry) => `${entry.case}: ${entry.reason}${entry.lastRun ? `, last run ${entry.lastRun.date.slice(0, 10)}, #${entry.lastRun.issue}` : ''}${entry.assisted ? `. Assisted: ${entry.assisted}` : ''}`;
-  const shown = ({ paste, ...rest }) => ({ ...rest, due: rest.due.map(dueLine) });
+  // The Markdown names a failed run in its due lines only, as the last run.
+  const shown = ({ paste, failedRun, ...rest }) => ({ ...rest, due: rest.due.map(dueLine) });
   assert.deepEqual(statusRuns(markdown, 'UAT batches'), state.batches.map(shown));
   assert.deepEqual(statusRuns(markdown, 'Assisted UAT cases'), state.assisted.map(shown));
   const passes = [...markdown.matchAll(/^- `([^`]+)`: Pass on (\d{4}-\d{2}-\d{2}), #(\d+)$/gm)].map(([, id, date, issue]) => ({ case: id, date, issue: Number(issue) }));
