@@ -48,7 +48,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
 import { asJson, claude, claudeCommand, judgement, section, tail } from './claude.mjs';
-import { stopReason } from './clock.mjs';
+import { STOP_REASONS, stopReason } from './clock.mjs';
 import { githubRepo } from './github-repo.mjs';
 import { Refused } from './refused.mjs';
 import { callsOf } from './shell-commands.mjs';
@@ -253,19 +253,25 @@ function overThreshold(quota, name) {
 }
 
 // The cell Atomics.wait blocks on, so that the driver sleeps without spinning.
+// With `stopAt`, the sleep ends early once stopReason gives a reason, which it
+// checks every second.
 const sleepCell = new Int32Array(new SharedArrayBuffer(4));
-function sleepUntil(time) {
-  for (let left = time - Date.now(); left > 0; left = time - Date.now()) Atomics.wait(sleepCell, 0, 0, Math.min(left, 60_000));
+function sleepUntil(time, stopAt) {
+  const chunk = stopAt ? 1_000 : 60_000;
+  for (let left = time - Date.now(); left > 0 && !(stopAt && stopReason(stopAt)); left = time - Date.now()) Atomics.wait(sleepCell, 0, 0, Math.min(left, chunk));
 }
 
 // Paces the run before `what` (the next case or turn): the weekly window over
 // its threshold stops the run, so that it never eats the quota needed for
 // daily work, and the five-hour window over its own waits until it resets.
-// The messages name the reset time but no utilization figure.
+// Before a case, `stopAt` ends that wait once the cut-off passes or a stop
+// request comes, for the caller to stop on. The messages name the reset time
+// but no utilization figure.
 const RESET_MARGIN_MS = 1_000;
-function paceOnQuota(run, what) {
+function paceOnQuota(run, what, stopAt) {
   const { quota, runDir } = run;
   for (;;) {
+    if (stopAt && stopReason(stopAt)) return;
     if (overThreshold(quota, 'seven_day')) {
       throw new Refused(
         `the weekly window is over the threshold --max-weekly sets, so the run stops before ${what}, to keep the quota for daily work. Run auto --run ${runDir} again once it resets at ${quota.reading.seven_day.resetsAt}, or with a higher --max-weekly: a step left without a result starts again from its restore point`,
@@ -274,7 +280,7 @@ function paceOnQuota(run, what) {
     if (!overThreshold(quota, 'five_hour')) return;
     const resets = quota.reading.five_hour.resetsAt;
     process.stderr.write(`auto: the five-hour window is over the threshold --max-five-hour sets: waiting until ${resets} before ${what}\n`);
-    sleepUntil(Date.parse(resets) + RESET_MARGIN_MS);
+    sleepUntil(Date.parse(resets) + RESET_MARGIN_MS, stopAt);
   }
 }
 
@@ -805,12 +811,11 @@ function stopAtOf(options) {
 function stopBefore(stopAt, runDir, state, id) {
   const reason = stopReason(stopAt);
   if (reason === null) return null;
-  const why = reason === 'cut-off' ? 'its cut-off has passed' : 'a stop request asked it to stop after the current case';
   return {
     status: reason,
     run: runDir,
     left: state.cases.filter((caseId) => !state.results[caseId]),
-    message: `${why}, so the run starts no new case and stops before ${id}, under way without its report. Run auto --run ${runDir} to resume it`,
+    message: `${STOP_REASONS[reason]}, so the run starts no new case and stops before ${id}, under way without its report. Run auto --run ${runDir} to resume it`,
   };
 }
 
@@ -861,10 +866,10 @@ export async function auto(options) {
       continue;
     }
     // Before the case and again after a wait for the five-hour window, which
-    // may last past the cut-off.
+    // the cut-off or a stop request ends.
     let stopped = stopBefore(stopAt, runDir, state, id);
     if (stopped === null) {
-      paceOnQuota(run, `case ${id}`);
+      paceOnQuota(run, `case ${id}`, stopAt);
       stopped = stopBefore(stopAt, runDir, state, id);
     }
     if (stopped !== null) return stopped;

@@ -31,6 +31,12 @@ export function cutOffAt(hhmm, from = now()) {
   return occurrences.reduce((nearest, at) => (Math.abs(at - from) < Math.abs(nearest - from) ? at : nearest));
 }
 
+// What each reason stopReason gives says, for the output of auto and queue.
+export const STOP_REASONS = {
+  'cut-off': 'its cut-off has passed',
+  'stop-requested': 'a stop request asked it to stop after the current case',
+};
+
 // Why no new case starts, or null: 'stop-requested' while the file
 // `stopFile` exists, or 'cut-off' once the moment `until` has come.
 export function stopReason({ until, stopFile }) {

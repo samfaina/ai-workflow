@@ -6,7 +6,7 @@
 
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import test from 'node:test';
 
@@ -342,7 +342,27 @@ test('a stop request ends the queue after the current case, and is honoured once
   assert.deepEqual(next.output.runs.map((run) => [run.folder, run.resumed]), [[folder, true]]);
 });
 
-const fail = { verdict: 'Fail', line: 'The skill skipped a step.', judge: [], findings: [] };
+test('a stop request ends a wait for the five-hour window before the next case, without waiting for it to reset', async (t) => {
+  const kit = makeQueueKit(t, [caseFile('a', { order: 1 }), caseFile('b', { order: 2, from: { case: 'a' } })]);
+  // Over the threshold of 90 the fakes set, for an hour.
+  const overFiveHour = { five_hour: { utilization: 0.95, resetsIn: 3600 } };
+  const { claude, env } = queueEnv(kit, { turns: [{ text: 'Done a.', rateLimit: overFiveHour }, { text: 'Done b.' }], judgements: [{ grade: pass }, { grade: pass }] });
+
+  const running = startQueue(kit, env);
+  const log = () => {
+    const [name] = readdirSync(kit.target).filter((entry) => /^\d{8}-a$/.test(entry));
+    return name && existsSync(join(kit.target, name, 'run.log')) ? readFileSync(join(kit.target, name, 'run.log'), 'utf8') : '';
+  };
+  await until(() => /waiting until .* before case b/.test(log()), 'the wait before b');
+  writeFileSync(join(kit.target, 'stop-request.json'), '{}');
+  const stopped = await running;
+
+  assert.equal(stopped.status, 0, stopped.report);
+  assert.equal(stopped.output.status, 'stop-requested');
+  assert.deepEqual(prompts(claude), ['/a']);
+});
+
+const fail ={ verdict: 'Fail', line: 'The skill skipped a step.', judge: [], findings: [] };
 
 // The review of the queue's runs: what the worktree holds, with `change`,
 // committed there and merged into main.
@@ -409,4 +429,45 @@ test('the queue passes over a batch whose last run did not pass, and names it wi
   assert.equal(changed.status, 0, changed.report);
   assert.deepEqual(changed.output.runs.map((run) => run.cases), [['a']]);
   assert.deepEqual(prompts(claude), ['/a', '/a', '/a changed']);
+});
+
+// A queue's run of the batch a, b whose process died after its last case,
+// before its report: its summary is gone, as if report never ran, and so is
+// the ledger change that report left in the worktree.
+function crashedBeforeReport(t) {
+  const kit = makeQueueKit(t, [caseFile('a', { order: 1 }), caseFile('b', { order: 2, from: { case: 'a' } })]);
+  // A third turn, for a test that runs a again.
+  const { claude, env } = queueEnv(kit, { turns: [{ text: 'Done a.' }, { text: 'Done b.' }, { text: 'Done a again.' }], judgements: [{ grade: pass }, { grade: pass }, { grade: pass }] });
+  const first = queue(kit, env);
+  assert.equal(first.status, 0, first.report);
+  const { worktree, runs: [{ folder }] } = first.output;
+  rmSync(join(folder, 'summary.md'));
+  git(worktree, 'checkout', '-q', '--', '.');
+  git(worktree, 'clean', '-q', '-f', '--', '.');
+  return { kit, claude, env, worktree, folder };
+}
+
+test('a run that crashed after its last case, before its report, is resumed, and only its report runs', (t) => {
+  const { kit, claude, env, folder } = crashedBeforeReport(t);
+
+  const next = queue(kit, env);
+
+  assert.equal(next.status, 0, next.report);
+  assert.deepEqual(next.output.runs.map((run) => [run.folder, run.resumed]), [[folder, true]]);
+  assert.deepEqual(prompts(claude), ['/a', '/b'], 'no case runs again');
+  assert.equal(existsSync(join(folder, 'summary.md')), true);
+});
+
+test('a run cut short that holds a case main no longer holds is passed over, named with why, and blocks no batch', (t) => {
+  const { kit, env, worktree, folder } = crashedBeforeReport(t);
+  review(worktree, () => rmSync(join(worktree, '.claude', 'skills', 'uat', 'cases', 'b.json')));
+
+  const next = queue(kit, env);
+
+  assert.equal(next.status, 0, next.report);
+  assert.equal(next.output.status, 'done');
+  assert.deepEqual(next.output.runs.map((run) => run.cases), [['a']], 'a, which has no pass on main, runs in a run folder of its own');
+  assert.notEqual(next.output.runs[0].folder, folder);
+  assert.deepEqual(passedOver(next), [{ cases: ['a', 'b'], reason: 'cases-gone' }]);
+  assert.ok(next.output.passedOver[0].why.includes(folder), next.output.passedOver[0].why);
 });

@@ -13,7 +13,7 @@
 //   node run.mjs report --run <dir> [--issue <n>]
 //   node run.mjs clean  --run <dir>
 //   node run.mjs retry  --run <dir>
-//   node run.mjs due   [--cases-dir <dir>] [--release]
+//   node run.mjs due    [--cases-dir <dir>] [--release]
 //   node run.mjs status [--cases-dir <dir>] [--issues <file>] [--json]
 //   node run.mjs auto   --run <dir> [--source <repo>] [--cases a,b] [--cases-dir <dir>] [--judge-model <m>] [--max-five-hour <pct>] [--max-weekly <pct>] [--until <time>] [--stop-file <file>]
 //   node run.mjs board  [--cases-dir <dir>] [--port <n>]
@@ -64,7 +64,7 @@ import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { serveBoard } from './board.mjs';
-import { CUT_OFF, cutOffAt, stopReason } from './clock.mjs';
+import { CUT_OFF, cutOffAt, STOP_REASONS, stopReason } from './clock.mjs';
 import { auto, needsGitHub, requirePwsh, thresholdsOf } from './driver.mjs';
 import { fingerprint, fixtureFile, skillFolderOf } from './fingerprint.mjs';
 import { logFolder } from './log-folder.mjs';
@@ -1197,19 +1197,21 @@ function launchAuto({ script, cwd, folder, args, by, ref, commit }) {
   });
 }
 
-// Each run the queue cut short among the run folders in `target`, oldest
-// first: a run launched at main whose report has not run and that has a case
-// left, as a cut-off, a stop request, the weekly threshold or a crash leaves
-// it. It is not an unreviewed run, and the next queue resumes it from its
-// restore point before it starts another batch. (The queue refuses to start
-// while a launched run is alive, so none of these is.)
-function interruptedRuns(target) {
+// Each run the queue started and cut short among the run folders in `target`,
+// oldest first: one whose report has not run, as a cut-off, a stop request,
+// the weekly threshold or a crash leaves it. It is not an unreviewed run, and
+// the next queue resumes it from its restore point before it starts another
+// batch. `gone` lists the cases of the run that no case file in the queue's
+// worktree holds any more, which it cannot resume. (The queue refuses to
+// start while a launched run is alive, so none of these is.)
+function runsCutShort(target) {
   return runFolders(target)
     .flatMap((folder) => {
       const launched = readJsonOrNull(join(folder, LAUNCH_FILE));
       const state = readJsonOrNull(paths(folder).state);
-      if (launched?.ref !== 'main' || existsSync(paths(folder).summary) || !Array.isArray(state?.cases) || !state.results) return [];
-      return state.cases.some((id) => !state.results[id]) ? [{ folder, cases: state.cases, createdAt: state.createdAt }] : [];
+      if (launched?.by !== 'queue' || existsSync(paths(folder).summary) || !Array.isArray(state?.cases) || !state.results) return [];
+      const gone = state.cases.filter((id) => !existsSync(join(state.casesDir, `${id}.json`)));
+      return [{ folder, cases: state.cases, gone, createdAt: state.createdAt }];
     })
     .sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1));
 }
@@ -1246,12 +1248,6 @@ function passOver(target, script, state) {
   return [...failed, ...assisted];
 }
 
-// Why the queue starts no new case, for its output.
-const STOP_REASONS = {
-  'cut-off': 'its cut-off has passed',
-  'stop-requested': 'a stop request asked it to stop after the current case',
-};
-
 // The UAT queue: resumes each run it cut short, then runs every due batch, in
 // the order `status` gives, one after another as unattended runs, each in a
 // run folder of its own under UAT_TARGET, from the queue's worktree at
@@ -1286,7 +1282,7 @@ async function queue(options) {
 }
 
 // The queue once it holds `target`: the unreviewed-run refusal, the worktree,
-// each interrupted run's resume and each due batch's run, until `stopAt`, the
+// the resume of each run it cut short and each due batch's run, until `stopAt`, the
 // cut-off and the stop request, stops it.
 async function runQueue(target, options, thresholds, stopAt) {
   const commit = fetchMain();
@@ -1310,9 +1306,9 @@ async function runQueue(target, options, thresholds, stopAt) {
   const stopped = () => {
     const reason = stopReason(stopAt);
     if (reason === null) return null;
-    const last = runs.at(-1);
-    const left = last && !existsSync(paths(last.folder).summary) ? `: the run in ${last.folder} is left under way, and the next queue resumes it first` : '';
-    return outcome(reason, { message: `${STOP_REASONS[reason]}, so the queue starts no new case${left}` });
+    const left = runsCutShort(target).filter((run) => run.gone.length === 0).map((run) => run.folder);
+    const resumes = left.length === 0 ? '' : `: ${plural(left.length, 'run is', 'runs are')} left under way, ${left.join(', ')}, and the next queue resumes ${left.length === 1 ? 'it' : 'them'} first`;
+    return outcome(reason, { message: `${STOP_REASONS[reason]}, so the queue starts no new case${resumes}` });
   };
   // Runs `auto` in `folder`, and returns what the queue prints when the run
   // did not finish, or null.
@@ -1328,7 +1324,13 @@ async function runQueue(target, options, thresholds, stopAt) {
     return outcome('stopped', { message });
   };
 
-  for (const { folder, cases } of interruptedRuns(target)) {
+  for (const { folder, cases, gone } of runsCutShort(target)) {
+    if (gone.length > 0) {
+      // Its cases come due again, and run in a run folder of their own.
+      const why = `the run in ${folder}, cut short, holds ${gone.join(', ')}, which no case file on main holds any more, so it cannot resume: move its run folder out of ${target}`;
+      passedOver.push({ cases, paste: `--cases ${cases.join(',')}`, reason: 'cases-gone', folder, why });
+      continue;
+    }
     const ended = stopped() ?? (await launch({ folder, cases, extra: [], resumed: true }));
     if (ended) return print(ended);
   }
@@ -1337,10 +1339,11 @@ async function runQueue(target, options, thresholds, stopAt) {
     throw new Refused(`status failed in the queue's worktree ${worktree}, so no batch ran: ${(listed.stdout || listed.stderr).trim()}. Fix what it names on main, then run queue again`);
   }
   const state = JSON.parse(listed.stdout);
-  passedOver.push(...passOver(target, script, state));
+  const batchesPassedOver = passOver(target, script, state);
+  passedOver.push(...batchesPassedOver);
   for (const entry of passedOver) process.stderr.write(`queue: passes over ${entry.paste}: ${entry.why}\n`);
-  const passed = new Set(passedOver.map((entry) => entry.paste));
-  for (const batch of state.batches.filter((each) => !passed.has(each.paste))) {
+  const skipped = new Set(batchesPassedOver.map((entry) => entry.paste));
+  for (const batch of state.batches.filter((each) => !skipped.has(each.paste))) {
     let ended = stopped();
     if (ended === null) {
       const folder = newRunFolder(target, batch);
