@@ -132,7 +132,16 @@ function writeShim(bin, name, script) {
 }
 
 // The JSON lines of a calls file a fake writes, none before its first call.
-const jsonLinesOf = (file) => (existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)) : []);
+// Only a line that ends in a newline counts: the text after the last newline
+// is a line the fake is still writing, which a later read returns (#261).
+export const jsonLinesOf = (file) =>
+  existsSync(file)
+    ? readFileSync(file, 'utf8')
+        .split('\n')
+        .slice(0, -1)
+        .filter(Boolean)
+        .map((line) => JSON.parse(line))
+    : [];
 
 // Puts a fake `claude` that replays `script` first on PATH, in `root`.
 export function fakeClaude({ root }, script) {
