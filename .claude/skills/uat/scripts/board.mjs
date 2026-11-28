@@ -37,8 +37,9 @@ function routes(readState) {
 const loopbackHost = (host, port) => [`${HOST}:${port}`, `localhost:${port}`].includes(host ?? '');
 
 // Serves the board on `port`, 0 for a free one, and resolves with its address
-// once it listens. `readState` is called for each read of the state, and a
-// Refused it throws is sent as a 500 with its message.
+// once it listens. `readState` is called for each read of the state. An error
+// it throws is sent as a 500 with its message, and one that is not a Refused
+// is logged too, with its stack.
 export function serveBoard({ port, readState }) {
   const table = routes(readState);
   const server = createServer((request, response) => {

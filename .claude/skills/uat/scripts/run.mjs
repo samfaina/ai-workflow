@@ -46,7 +46,7 @@
 
 import { spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { serveBoard } from './board.mjs';
@@ -761,54 +761,67 @@ const plural = (count, noun, many = `${noun}s`) => `${count} ${count === 1 ? nou
 // in: an issue with a `state` other than open is left out.
 function status(options) {
   const casesDir = resolve(options['cases-dir'] ?? join(skillDir, 'cases'));
-  const release = latestRelease(casesDir);
-  const issues = options.issues ? readJson(options.issues) : null;
-  const stateAtCommit = { commit: git(casesDir, ['rev-parse', 'HEAD']), ...uatState(casesDir, { release, issues }) };
-  if (options.json) print(stateAtCommit);
-  else process.stdout.write(statusMarkdown(stateAtCommit));
+  const state = stateAtCommit(casesDir, options.issues ? readJson(options.issues) : null);
+  if (options.json) print(state);
+  else process.stdout.write(statusMarkdown(state));
 }
+
+// The state of UAT at the latest release tag, with the commit of the repo that
+// holds the cases: what `status` prints and the board serves.
+const stateAtCommit = (casesDir, issues) => ({
+  commit: git(casesDir, ['rev-parse', 'HEAD']),
+  ...uatState(casesDir, { release: latestRelease(casesDir), issues }),
+});
 
 // Each run under way among the run folders directly in `target`, oldest
 // first: a folder whose state.json holds a case without a result. For each,
-// the case it is on and whether its step has started, the verdicts so far,
-// with the count of assertions each passed and failed when results/ holds its
-// result (a skipped case has none), and the cases left after it. A folder
-// whose state.json cannot be read yet, as while a command writes it, is left
-// out of that read.
+// the case it is on (current) and whether its step has started, the verdicts
+// so far, with the count of assertions each passed and failed when results/
+// holds its result (a skipped case has none), and the cases left after it.
+// The commands write these files in place, so the board may read one half
+// written: a run folder whose state.json it cannot read is left out of that
+// read, and a result it cannot read gives its verdict without the counts.
 function runsUnderWay(target) {
   if (!target || !existsSync(target)) return [];
-  const runs = [];
-  for (const entry of readdirSync(target, { withFileTypes: true })) {
-    if (!entry.isDirectory()) continue;
-    const runDir = join(target, entry.name);
-    const { state: stateFile, step, result } = paths(runDir);
-    if (!existsSync(stateFile)) continue;
-    let state;
-    try {
-      state = readJson(stateFile);
-    } catch {
-      continue;
-    }
-    const pending = state.cases.filter((id) => !state.results[id]);
-    if (pending.length === 0) continue;
-    const verdicts = state.cases.filter((id) => state.results[id]).map((id) => {
-      const { verdict, line } = state.results[id];
-      if (!existsSync(result(id))) return { case: id, verdict, line };
-      const { assertions } = readJson(result(id));
-      return { case: id, verdict, line, assertions: { passed: assertions.filter((a) => a.ok).length, failed: assertions.filter((a) => !a.ok).length } };
-    });
-    const [on, ...left] = pending;
-    runs.push({
-      run: entry.name,
-      folder: runDir,
-      createdAt: state.createdAt,
-      cases: state.cases.length,
-      on: { case: on, started: existsSync(join(step(on), 'step.json')) },
-      verdicts,
-      left,
-    });
+  return readdirSync(target, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => runUnderWay(join(target, entry.name)))
+    .filter((run) => run !== null)
+    .sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1));
+}
+
+// The run in `runDir` as runsUnderWay lists it, or null when the folder holds
+// no run under way, or none the board can read.
+function runUnderWay(runDir) {
+  const { state: stateFile, step, result } = paths(runDir);
+  const state = readJsonOrNull(stateFile);
+  if (!Array.isArray(state?.cases) || typeof state.results !== 'object' || state.results === null) return null;
+  const [current, ...left] = state.cases.filter((id) => !state.results[id]);
+  if (current === undefined) return null;
+  const verdicts = state.cases.filter((id) => state.results[id]).map((id) => {
+    const { verdict, line } = state.results[id];
+    const assertions = readJsonOrNull(result(id))?.assertions;
+    if (!Array.isArray(assertions)) return { case: id, verdict, line };
+    return { case: id, verdict, line, assertions: { passed: assertions.filter((a) => a.ok).length, failed: assertions.filter((a) => !a.ok).length } };
+  });
+  return {
+    run: basename(runDir),
+    folder: runDir,
+    createdAt: state.createdAt,
+    cases: state.cases.length,
+    current: { case: current, started: existsSync(join(step(current), 'step.json')) },
+    verdicts,
+    left,
+  };
+}
+
+// The JSON in `file`, or null when there is none or it does not parse.
+function readJsonOrNull(file) {
+  try {
+    return readJson(file);
+  } catch {
+    return null;
   }
-  return runs.sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1));
 }
 
 // The UAT board: a read-only page on the loopback address, on --port or a free
@@ -825,9 +838,8 @@ async function board(options) {
   const withUatLine = (run) => ({ ...run, uat: `/uat ${clone} ${run.paste}` });
   const readState = () => {
     const { issues, error } = lookUpIssues();
-    const state = uatState(casesDir, { release: latestRelease(casesDir), issues });
+    const state = stateAtCommit(casesDir, issues);
     return {
-      commit: git(casesDir, ['rev-parse', 'HEAD']),
       ...state,
       batches: state.batches.map(withUatLine),
       assisted: state.assisted.map(withUatLine),
@@ -839,7 +851,7 @@ async function board(options) {
 }
 
 const GH_ISSUE_LIST = 'gh issue list --state open --limit 1000 --json number,title,body';
-const ISSUES_FOR_MS = 60_000;
+const ISSUES_REUSED_FOR_MS = 60_000;
 
 // The open issues of the repo `repoDir` is a clone of, as `status --issues`
 // reads them, listed by gh at most once a minute: { issues }, or { issues:
@@ -847,7 +859,7 @@ const ISSUES_FOR_MS = 60_000;
 function openIssues(repoDir) {
   let last = null;
   return () => {
-    if (last && Date.now() - last.at < ISSUES_FOR_MS) return last.found;
+    if (last && Date.now() - last.at < ISSUES_REUSED_FOR_MS) return last.found;
     // A fixed command line, through the shell so a gh.cmd on PATH runs too.
     const result = spawnSync(GH_ISSUE_LIST, { cwd: repoDir, shell: true, encoding: 'utf8' });
     let found;

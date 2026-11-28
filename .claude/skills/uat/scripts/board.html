@@ -123,7 +123,7 @@ function runUnderWay(run) {
     el('h3', {}, el('code', {}, run.run), ` — ${done} of ${run.cases} cases done`),
     el('p', { class: 'muted' }, `${run.folder}, started ${run.createdAt}`),
     el('ul', {},
-      el('li', {}, 'On ', el('code', {}, run.on.case), run.on.started ? ': its step is under way.' : ': not started yet.'),
+      el('li', {}, 'On ', el('code', {}, run.current.case), run.current.started ? ': its step is under way.' : ': not started yet.'),
       done === 0 ? null : el('li', {}, 'Verdicts so far:', el('ul', {}, run.verdicts.map((v) => el('li', {},
         el('code', {}, v.case), ': ', el('strong', { class: `verdict-${v.verdict}` }, v.verdict),
         v.assertions ? ` (${v.assertions.passed} assertions passed, ${v.assertions.failed} failed)` : '',

@@ -136,7 +136,7 @@ test('the state holds each run under way in UAT_TARGET, case by case, and the la
       folder: run.runDir,
       createdAt: run.state().createdAt,
       cases: 3,
-      on: { case: 'b', started: true },
+      current: { case: 'b', started: true },
       verdicts: [{ case: 'a', verdict: 'Fail', line: 'two proven defects', assertions: { passed: 1, failed: 1 } }],
       left: ['c'],
     },
@@ -145,6 +145,27 @@ test('the state holds each run under way in UAT_TARGET, case by case, and the la
     [{ case: 'a', reason: 'not-passed', lastRun: { date: run.state().createdAt, issue: 126 } }],
     [{ case: 'b', reason: 'new' }],
     [{ case: 'c', reason: 'new' }],
+  ]);
+});
+
+test('a run folder the board cannot read, or a result caught mid-write, leaves the rest of the state served', async (t) => {
+  const run = makeRun(t, [caseFile('a', { order: 1 }), caseFile('b', { order: 2 })]);
+  run.cli('next');
+  record(run, fail);
+  writeFileSync(join(run.runDir, 'results', 'a.json'), '{"case": "a", "verd');
+  mkdirSync(join(run.root, 'odd'));
+  writeFileSync(join(run.root, 'odd', 'state.json'), '{}');
+  mkdirSync(join(run.root, 'torn'));
+  writeFileSync(join(run.root, 'torn', 'state.json'), '{"cases": [');
+  commitKit(run);
+  const gh = fakeGh(run.root, []);
+
+  const { output } = await startBoard(t, { ...gh.env, UAT_TARGET: run.root }, '--cases-dir', run.casesDir);
+  const { status, body } = await getJson(new URL('/api/state', output.url));
+
+  assert.equal(status, 200, body.message);
+  assert.deepEqual(body.runs.map(({ run: name, verdicts, current, left }) => ({ name, verdicts, current, left })), [
+    { name: 'run', verdicts: [{ case: 'a', verdict: 'Fail', line: 'two proven defects' }], current: { case: 'b', started: false }, left: [] },
   ]);
 });
 
