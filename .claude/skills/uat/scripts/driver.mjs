@@ -49,6 +49,7 @@ import { fileURLToPath } from 'node:url';
 
 import { asJson, claude, claudeCommand, judgement, section, tail } from './claude.mjs';
 import { STOP_REASONS, stopReason } from './clock.mjs';
+import { readCase } from './fingerprint.mjs';
 import { githubRepo } from './github-repo.mjs';
 import { Refused } from './refused.mjs';
 import { callsOf } from './shell-commands.mjs';
@@ -841,7 +842,7 @@ export async function auto(options) {
   }
   const begun = readJson(stateFile);
   if (!process.env[TOKEN_VARIABLE]) {
-    const loadCase = (caseId) => readJson(join(begun.casesDir, `${caseId}.json`));
+    const loadCase = (caseId) => readCase(begun.casesDir, caseId);
     const pending = begun.cases.filter((caseId) => !begun.results[caseId]);
     const needing = pending.filter((caseId) => loadCase(caseId).assisted === undefined && needsGitHub(loadCase, loadCase(caseId)));
     if (needing.length > 0) {
@@ -860,7 +861,7 @@ export async function auto(options) {
     const state = readJson(stateFile);
     const id = state.cases.find((caseId) => !state.results[caseId]);
     if (!id) break;
-    const uatCase = readJson(join(state.casesDir, `${id}.json`));
+    const uatCase = readCase(state.casesDir, id);
     if (uatCase.assisted !== undefined) {
       runMjs('skip', runDir, '--reason', `An assisted case, which only runs with a person: ${uatCase.assisted}`);
       continue;

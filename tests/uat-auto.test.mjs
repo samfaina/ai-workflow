@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
@@ -813,6 +813,25 @@ test('auto refuses to start while ANTHROPIC_API_KEY is set, before any step or c
   assert.equal(result.status, 1);
   assert.equal(result.output.status, 'refused');
   assert.match(result.output.message, /ANTHROPIC_API_KEY/);
+  assert.deepEqual(fake.calls(), []);
+  assert.equal(existsSync(join(run.runDir, 'steps')), false);
+});
+
+test('auto refuses a run whose case file is gone, naming the case, before any step or call', (t) => {
+  const run = makeRun(t, [caseFile('a')]);
+  const fake = fakeClaude(run, { turns: [{ text: 'Done.' }], judgements: [{ grade: pass() }] });
+  rmSync(join(run.casesDir, 'a.json'));
+
+  // Without UAT_GH_TOKEN auto reads each case left to see whether it needs it; with it, only the next.
+  const withoutToken = auto(run, fake);
+  fake.env.UAT_GH_TOKEN = 'github_pat_test';
+  const withToken = auto(run, fake);
+
+  for (const result of [withoutToken, withToken]) {
+    assert.equal(result.status, 1, result.report);
+    assert.equal(result.output.status, 'refused');
+    assert.match(result.output.message, /no case file a\.json in .*cases: the run holds a/);
+  }
   assert.deepEqual(fake.calls(), []);
   assert.equal(existsSync(join(run.runDir, 'steps')), false);
 });

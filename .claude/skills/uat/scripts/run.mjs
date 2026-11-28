@@ -66,7 +66,7 @@ import { fileURLToPath } from 'node:url';
 import { serveBoard } from './board.mjs';
 import { CUT_OFF, cutOffAt, STOP_REASONS, stopReason } from './clock.mjs';
 import { auto, needsGitHub, requirePwsh, thresholdsOf } from './driver.mjs';
-import { fingerprint, fixtureFile, skillFolderOf } from './fingerprint.mjs';
+import { caseFileOf, fingerprint, fixtureFile, readCase, skillFolderOf } from './fingerprint.mjs';
 import { logFolder } from './log-folder.mjs';
 import { Refused } from './refused.mjs';
 
@@ -280,7 +280,7 @@ function applySetup(casesDir, workdir, setup = []) {
 }
 
 function loadCase(state, id) {
-  return readJson(join(state.casesDir, `${id}.json`));
+  return readCase(state.casesDir, id);
 }
 
 const nextId = (state) => state.cases.find((id) => !state.results[id]);
@@ -1221,7 +1221,7 @@ function runsCutShort(target) {
       const launched = readJsonOrNull(join(folder, LAUNCH_FILE));
       const state = readJsonOrNull(paths(folder).state);
       if (launched?.by !== 'queue' || existsSync(paths(folder).summary) || !Array.isArray(state?.cases) || !state.results) return [];
-      const gone = state.cases.filter((id) => !existsSync(join(state.casesDir, `${id}.json`)));
+      const gone = state.cases.filter((id) => !existsSync(caseFileOf(state.casesDir, id)));
       return [{ folder, cases: state.cases, gone, createdAt: state.createdAt }];
     })
     .sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1));

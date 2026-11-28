@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import test from 'node:test';
 
@@ -709,6 +709,21 @@ test('a ledger entry holds the fingerprint and the kit commit of when its case w
   assert.equal(ledger.a.kitCommit, kit.commit);
   assert.equal(ledger.b.kitCommit, later);
   assert.deepEqual(reasons(run.due().output), { a: 'changed' });
+});
+
+test('a run whose case file is gone refuses, naming the case and its folder, instead of crashing', (t) => {
+  const run = makeRun(t, [caseFile('a', { order: 1 }), caseFile('b', { order: 2 })]);
+  runCases(run, pass());
+  rmSync(join(run.casesDir, 'b.json'));
+
+  const next = run.cli('next');
+  const report = run.cli('report');
+
+  for (const refused of [next, report]) {
+    assert.equal(refused.status, 1, refused.stdout + refused.stderr);
+    assert.equal(refused.output.status, 'refused');
+    assert.match(refused.output.message, /no case file b\.json in .*cases: the run holds b/);
+  }
 });
 
 test('without --issue a ledger entry names no issue', (t) => {
