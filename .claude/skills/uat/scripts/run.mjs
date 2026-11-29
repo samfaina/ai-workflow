@@ -76,7 +76,7 @@ import { CUT_OFF, cutOffAt, now, STOP_REASONS, stopReason } from './clock.mjs';
 import { CLOSING_FILE, closeStep } from './closing.mjs';
 import { auto, needsGitHub, PAUSE_FILE, QUOTA_STOPS, requirePwsh, thresholdsOf } from './driver.mjs';
 import { caseFileOf, fingerprint, fixtureFile, readCase, skillFolderOf } from './fingerprint.mjs';
-import { alive, takeHold } from './hold.mjs';
+import { alive, holderOf, takeHold } from './hold.mjs';
 import { readJson, readJsonOrNull, writeJson } from './json-file.mjs';
 import { LAUNCH_FILE, launchAuto, launchDetached, LOG_FILE, readLog } from './launch.mjs';
 import { logFolder } from './log-folder.mjs';
@@ -1018,7 +1018,7 @@ function startBatch(target, body) {
   const ref = body.ref === undefined || body.ref === '' ? 'main' : body.ref;
   if (typeof ref !== 'string' || !REF_NAME.test(ref)) throw refused(400, `"ref" names a branch or tag of origin, not ${JSON.stringify(body.ref)}`);
   readyToStart(target, 'auto');
-  const { release } = holdTarget(target, BOARD_AGAIN);
+  const { release } = holdTarget(target, { again: BOARD_AGAIN });
   try {
     const commit = fetchRef(ref);
     const worktree = queueWorktree(target, commit);
@@ -1048,7 +1048,7 @@ const HANDOVER_POLL = 50;
 // take the hold over in time, the board lets its own hold go and says so.
 async function startQueue(target) {
   readyToStart(target, 'queue');
-  const hold = holdTarget(target, BOARD_AGAIN);
+  const hold = holdTarget(target, { again: BOARD_AGAIN });
   const log = join(target, QUEUE_LOG);
   let child;
   try {
@@ -1082,7 +1082,7 @@ async function startQueue(target) {
     }
     throw new Refused(`the queue did not hold UAT_TARGET within ${HANDOVER_WAIT / 1000} seconds, so the board stopped it: its log, ${log}, says why`);
   }
-  const held = readJsonOrNull(join(target, QUEUE_FILE));
+  const held = queueHold(target);
   return { status: 'started', pid: child.pid, startedAt: held?.pid === child.pid ? held.startedAt : hold.record.startedAt, log };
 }
 
@@ -1351,8 +1351,8 @@ function launchedRunsAlive(target) {
 // while it still names the board, so that no run starts before the queue
 // holds UAT_TARGET itself. `again` says what to do once the holder ends.
 // Returns the hold: its `record`, `holds()` and `release()`.
-function holdTarget(target, again = 'run queue again once it ends', handed = null) {
-  const hold = takeHold(join(target, QUEUE_FILE), { startedAt: new Date(now()).toISOString(), handed });
+function holdTarget(target, { again = 'run queue again once it ends', handed = null } = {}) {
+  const hold = takeHold(join(target, QUEUE_FILE), { now, handed });
   if (hold.held) return hold;
   if (hold.holder) throw new Refused(`another UAT queue is under way in ${target} (process ${hold.holder.pid}, started at ${hold.holder.startedAt}): ${again}`);
   throw new Refused(`another UAT queue started in ${target} at the same moment: ${again}`);
@@ -1610,10 +1610,7 @@ function inTheWay(target) {
 
 // The hold of another process on `target`, a queue's or the board's while it
 // starts a run, or null when there is none or its process is gone.
-function queueHold(target) {
-  const held = readJsonOrNull(join(target, QUEUE_FILE));
-  return held && held.pid !== process.pid && alive(held.pid) ? held : null;
-}
+const queueHold = (target) => holderOf(join(target, QUEUE_FILE));
 
 // A new run folder under `target` for `batch`, named from the local date and
 // the batch's first case, with -2, -3 and so on after a run of the same batch
@@ -1704,7 +1701,7 @@ async function queue(options) {
   // board has offered to stop it.
   const handed = handedHold();
   const offeredSince = handed === null ? NaN : Date.parse(handed.startedAt);
-  const { release } = holdTarget(target, undefined, handed);
+  const { release } = holdTarget(target, { handed });
   // A stop request is for the queue under way, so one left from before stops
   // no new queue, and one that was honoured goes with the queue. One made
   // while the board offered to stop this queue is for it.

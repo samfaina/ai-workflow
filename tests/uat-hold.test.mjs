@@ -23,7 +23,7 @@ function target(t, record) {
   // Takes the hold as process `pid`, which is alive from then on.
   const take = (pid, options = {}) => {
     living.add(pid);
-    return takeHold(file, { pid, startedAt: `2026-01-01T09:00:0${pid % 10}.000Z`, isAlive: (other) => living.has(other), ...options });
+    return takeHold(file, { pid, now: () => Date.parse(`2026-01-01T09:00:0${pid % 10}.000Z`), isAlive: (other) => living.has(other), ...options });
   };
   return { file, living, take };
 }
@@ -86,6 +86,37 @@ test('letting go removes the hold while it names this process, and leaves the ho
   writeFileSync(file, JSON.stringify(other));
   assert.equal(replaced.release(), false);
   assert.deepEqual(recordOf(file), other);
+});
+
+test('a process that already holds UAT_TARGET, as the board does while it starts a queue, is refused a second hold, and its first is left in place', (t) => {
+  const { file, take } = target(t, null);
+
+  const first = take(201);
+  const second = take(201);
+
+  assert.equal(first.held, true);
+  assert.equal(second.held, false);
+  assert.equal(second.holder?.pid, 201);
+  assert.deepEqual(recordOf(file), first.record);
+  assert.equal(first.holds(), true);
+});
+
+test('a claim left by a process whose pid another process now has stops holding UAT_TARGET once it is older than a claim lasts', (t) => {
+  const { file, living, take } = target(t, STALE);
+  let b;
+
+  // B comes five minutes after A claimed the stale hold, while A's pid still
+  // names a live process, as it does once another process has it.
+  take(201, {
+    onStep: (step) => {
+      if (step !== 'claimed' || b !== undefined) return;
+      assert.ok(living.has(201));
+      b = take(202, { now: () => Date.parse('2026-01-01T09:05:00.000Z') });
+    },
+  });
+
+  assert.equal(b.held, true, 'B passed over the claim');
+  assert.equal(recordOf(file).pid, 202);
 });
 
 test('a hold handed to a process is taken over while it still names the live process that handed it, and any other live hold is refused and left as it was', (t) => {

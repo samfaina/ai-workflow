@@ -17,6 +17,16 @@ export function readJsonOrNull(file) {
   }
 }
 
+// The JSON `text` holds, as readJsonText read it, or null when it does not
+// parse.
+export function parseJsonOrNull(text) {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
 // The text of the record `file`, as it is on disk, or null when there is
 // none: what a reader compares to tell whether a record changed. On Windows
 // a record another process is removing is refused for a moment, so the read
@@ -46,7 +56,7 @@ export function writeJson(file, value, { exclusive = false } = {}) {
   try {
     retried(() => rmSync(draft, { force: true }));
     writeFileSync(draft, jsonText(value));
-    if (exclusive) linkSync(draft, file);
+    if (exclusive) retried(() => linkSync(draft, file));
     else retried(() => renameSync(draft, file));
   } finally {
     try {
@@ -63,9 +73,9 @@ export const jsonText = (value) => `${JSON.stringify(value, null, 2)}\n`;
 // Removes `file`, if it is there, tried again as a rename is on Windows.
 export const removeJson = (file) => retried(() => rmSync(file, { force: true }));
 
-// Runs `action`, a read, a rename or a removal. On Windows one is refused for
-// a moment while another process has the file open or is removing it, so it
-// is tried again.
+// Runs `action`, a read, a link, a rename or a removal. On Windows one is
+// refused for a moment while another process has the file open or is
+// removing it, so it is tried again.
 function retried(action) {
   for (let attempt = 1; ; attempt += 1) {
     try {

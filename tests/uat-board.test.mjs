@@ -620,6 +620,22 @@ test('the board answers that the queue started, with its pid, once queue.json na
   await until(() => !existsSync(join(kit.target, 'queue.json')), 'the end of the queue');
 });
 
+test('a second start while the board waits for the queue it started is refused, and leaves that queue its hold', async (t) => {
+  const { kit, claude, url, held } = await kitBoard(t, [caseFile('a', { order: 1 })], (hold) => ({ turns: [{ text: 'Done a.', waitFor: hold }], judgements: [{ grade: pass }] }));
+
+  const answers = await Promise.all([post(url, '/api/queue'), post(url, '/api/queue'), post(url, '/api/start', { cases: 'a' })]);
+
+  const started = answers.filter((answer) => answer.status === 200);
+  assert.equal(started.length, 1, JSON.stringify(answers));
+  assert.equal(started[0].body.status, 'started');
+  for (const answer of answers.filter((each) => each !== started[0])) assert.equal(answer.status, 409, JSON.stringify(answer.body));
+  if (started[0].body.pid !== undefined) assert.equal(readJson(join(kit.target, 'queue.json')).pid, started[0].body.pid);
+  await until(() => claude.sessions().length === 1, 'the case session of a');
+  writeFileSync(held, '');
+  await until(() => !existsSync(join(kit.target, 'queue.json')), 'the end of the queue');
+  assert.deepEqual(claude.sessions().map((call) => call.prompt), ['/a']);
+});
+
 test('when the queue the board starts ends before it holds UAT_TARGET, the board says it did not start, names queue.log, and leaves no hold of its own', async (t) => {
   // Loaded into every node process the board starts: the queue's ends at once.
   const root = tempDir(t);
