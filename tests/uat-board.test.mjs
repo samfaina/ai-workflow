@@ -9,7 +9,7 @@ import http from 'node:http';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 
-import { caseFile, fakeClaude, fakeGh, FIXED_TIME, fixedTimePlus, git, injectedClock, makeQueueKit, makeRun, runScript, tempDir } from './uat-fixtures.mjs';
+import { caseFile, fakeClaude, fakeGh, FIXED_TIME, fixedTimePlus, git, injectedClock, makeQueueKit, makeRun, runScript, tempDir, timesIn } from './uat-fixtures.mjs';
 
 // Makes the folder that holds the cases a git repo, as the kit is, with one
 // commit, so the board can read its release tags.
@@ -341,8 +341,7 @@ async function kitBoard(t, cases, script, { at } = {}) {
     }
   });
   const held = join(kit.root, 'held');
-  const clock = at === undefined ? null : injectedClock(kit, {});
-  clock?.set(at);
+  const clock = at === undefined ? null : injectedClock(kit, {}, at);
   const claude = fakeClaude({ ...kit, clock }, script(held));
   const { output, child } = await startBoardFrom(t, kit.script, kitEnv(kit, claude));
   board = child;
@@ -637,7 +636,7 @@ test('the state shows a run stopped at the weekly threshold or on a rate-limit e
   assert.doesNotMatch(JSON.stringify(runs), /(?<![\d.])0\.85(?!\d)|(?<![\d.])85 ?%|utilization/, 'no quota figure in the state');
   // Every time the state holds is the fixed time or a reset after it.
   const chosen = [FIXED_TIME.toISOString(), fixedTimePlus(600), fixedTimePlus(86400)];
-  const times = JSON.stringify(runs).match(/\d{4}-\d\d-\d\dT[\d:.]+Z/g);
+  const times = timesIn(JSON.stringify(runs));
   assert.ok(times.length > 0, 'the state holds times');
   assert.deepEqual(times.filter((time) => !chosen.includes(time)), [], 'no time the test did not choose');
 });

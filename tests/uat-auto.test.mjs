@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 import { repoRoot } from './fixtures.mjs';
-import { caseFile, fakeClaude, FIXED_TIME, fixedTimePlus, git, makeRun, runScript } from './uat-fixtures.mjs';
+import { caseFile, fakeClaude, FIXED_TIME, fixedTimePlus, git, makeRun, runScript, timesIn } from './uat-fixtures.mjs';
 
 function auto(run, fake, ...args) {
   const result = spawnSync(process.execPath, [runScript, 'auto', '--run', run.runDir, ...args], { encoding: 'utf8', env: fake.env });
@@ -1034,10 +1034,9 @@ test('each case\'s readings, before and after, are written in its step folder an
   // and the session logs all read the time from that clock, as the fake does.
   const fixed = FIXED_TIME.getTime();
   const chosen = new Set([fixed, Date.parse(fixedTimePlus(3600)), Date.parse(fixedTimePlus(86400))]);
-  const isoTime = /\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)/g;
   const times = filesUnder(run.root)
     .filter((file) => !file.startsWith(scripted))
-    .flatMap((file) => [...readFileSync(file, 'latin1').matchAll(isoTime)].map(([time]) => ({ file, time })));
+    .flatMap((file) => timesIn(readFileSync(file, 'latin1')).map((time) => ({ file, time })));
   assert.ok(times.length > 0, 'the files hold times');
   assert.deepEqual(times.filter(({ time }) => !chosen.has(Date.parse(time))), [], 'no time the test did not choose');
   assert.equal(run.state().createdAt, FIXED_TIME.toISOString());
