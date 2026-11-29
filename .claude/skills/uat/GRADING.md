@@ -14,7 +14,7 @@ How to grade one step of a **UAT case** once it is over, and the grades file tha
 
 Report deterministic assertions and judgement apart: the assertions first, then the judgement.
 
-Grade each criterion in `judge` against the summary and the working copy: pass, fail or not_proven, with evidence a reader can check (a quote, a file and line, a command's output). Reach for the session log only for a detail the summary leaves out.
+Grade each criterion in `judge` against the summary and the working copy: pass, fail or not_proven, with evidence a reader can check: a quote of three words or more, in quotes; a command's output, in backticks; or a file and line, such as `docs/plan.md:3` or `Makefile:12`. A word in quotes or a file named without its line is not enough: the morning review on the UAT board opens a criterion whose evidence holds none of these. Reach for the session log only for a detail the summary leaves out.
 
 Sort every problem into a **skill defect** or an **environment problem** (a missing dependency, the clone's state, the network).
 

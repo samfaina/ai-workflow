@@ -21,10 +21,18 @@ export const LOOK_REASONS = ['not-passed', 'drift', 'reset', 'uncited-evidence']
 
 // Whether `evidence` cites what a reader can check, as GRADING.md asks for:
 // a quote of three words or more, in double quotes or typographic quotes, a
-// command's output in backticks, or a file and line (`SKILL.md:12`,
-// `docs/plan.md:3`). A word in quotes, such as looked "fine", quotes nothing a
-// reader can find, and a file named without its line is not enough.
-const CITATION = [/"[^"\s]+(?:\s+[^"\s]+){2,}"/, /“[^”\s]+(?:\s+[^”\s]+){2,}”/, /`[^`]+`/, /[\w-]+\.[A-Za-z]\w*:\d+/];
+// command's output in backticks, more than one word, or a file and line
+// (`SKILL.md:12`, `docs/plan.md:3`, `Makefile:12`). A word in quotes, such as
+// looked "fine", quotes nothing a reader can find, and a file named without
+// its line is not enough, in backticks or not. A file and line is a name with
+// an extension, or a path with a folder, or a name that starts with a capital
+// letter, as Makefile does, then a colon and the line.
+const CITATION = [
+  /"[^"\s]+(?:\s+[^"\s]+){2,}"/,
+  /“[^”\s]+(?:\s+[^”\s]+){2,}”/,
+  /`[^`]*\S\s+\S[^`]*`/,
+  /(?:[\w-]+\.[A-Za-z]\w*|[\w.-]*\/[\w./-]*[\w-]|\b[A-Z][\w-]*):\d+/,
+];
 export const cites = (evidence) => typeof evidence === 'string' && CITATION.some((pattern) => pattern.test(evidence));
 
 // Why the case `entry` needs a look, as LOOK_REASONS names them in their
@@ -39,9 +47,15 @@ function lookOf(entry) {
   return LOOK_REASONS.filter((reason) => reasons[reason]);
 }
 
-// `runs`, each { run, createdAt }, in the order they started, and two that
-// started at the same moment in the order of their `run` names.
-export const runOrder = (runs) => [...runs].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || (a.run < b.run ? -1 : a.run > b.run ? 1 : 0));
+// `runs`, each { run, createdAt }, in the order they started, then each whose
+// start cannot be read, and two that started at the same moment in the order
+// of their `run` names.
+const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+const startOf = (run) => {
+  const at = Date.parse(run.createdAt);
+  return Number.isNaN(at) ? Infinity : at;
+};
+export const runOrder = (runs) => [...runs].sort((a, b) => compare(startOf(a), startOf(b)) || compare(a.run, b.run));
 
 // The review of `runs`, each { run, createdAt, cases } with its cases in run
 // order, each case as run.mjs gathers it, with its criteria marked cited or

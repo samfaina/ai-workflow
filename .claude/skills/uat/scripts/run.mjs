@@ -532,15 +532,24 @@ function reset(options) {
   const restorer = restorerOf(id);
   const ids = state.cases.filter((caseId) => started(caseId) && restorerOf(caseId) === restorer);
   const failed = [];
-  // How many times each case was reset, a reason the morning review opens it.
-  state.resets ??= {};
   for (const caseId of ids) {
     for (const tag of [`point/${caseId}`, `point-base/${caseId}`]) tryGit(store, ['update-ref', '-d', `refs/tags/${tag}`]);
     delete state.results[caseId];
     delete state.points[caseId];
-    state.resets[caseId] = (state.resets[caseId] ?? 0) + 1;
     const left = deleteAll([result(caseId), dirname(aw(caseId)), step(caseId)]);
     if (left.length > 0) failed.push({ caseId, left });
+  }
+  // How many times each case was reset, a reason the morning review opens it:
+  // counted once the reset is done, so a reset run again after a folder it
+  // could not delete counts once. Until then the cases it reset wait in
+  // resetsPending, since the reset run again sees only those left started.
+  const reset = [...new Set([...(state.resetsPending ?? []), ...ids])];
+  if (failed.length === 0) {
+    state.resets ??= {};
+    for (const caseId of reset) state.resets[caseId] = (state.resets[caseId] ?? 0) + 1;
+    delete state.resetsPending;
+  } else {
+    state.resetsPending = reset;
   }
   writeJson(paths(runDir).state, state);
   // A step folder left behind still counts as started, so that reset can run again.
@@ -912,7 +921,8 @@ function pauseOf(runDir, launched, running) {
 //   GET  /api/log     ?run=<run folder name>&from=<byte>: a run's log from there,
 //                     or with ?queue=yes instead of run, the queue's own log
 //   GET  /api/review  the morning review: every case of every unreviewed run,
-//                     sorted (review.mjs), against origin/main, fetched
+//                     sorted (review.mjs), against origin/main, fetched, or
+//                     the one fetched last when origin cannot be reached
 //
 // Each run it starts is a detached process whose output goes to the log in
 // its run folder, and the queue's to queue.log in UAT_TARGET, so that each
@@ -936,6 +946,7 @@ async function board(options) {
       assisted: state.assisted.map(withUatLine),
       ...(error === undefined ? {} : { issuesError: error }),
       runs: target ? runsUnderWay(target) : [],
+      reported: reportedRuns(target),
       queue: target ? queueUnderWay(target) : null,
       queueLog: target !== null && existsSync(join(target, QUEUE_LOG)),
     };
@@ -1361,17 +1372,53 @@ function refuseUnreviewed(target, commit) {
 // launch record names them (null for a run started by hand), and every case
 // of every run in the review's order (review.mjs). Each case holds what
 // review.md holds, its run's ref, and how many drift answers its run added and
-// how many times it was reset. With no UAT_TARGET, or no run in it whose
-// report has run, the review is empty, and origin is not fetched.
-function reviewUnreviewed(target) {
-  if (!target || !runFolders(target).some((folder) => existsSync(paths(folder).summary))) return { main: null, runs: [], cases: [] };
-  const main = fetchMain();
+// how many times it was reset. `fetched` says whether origin was fetched for
+// it: when the fetch fails, the review is read against the origin/main this
+// checkout fetched last, and `fetchError` says why. With no UAT_TARGET, or no
+// run in it whose report has run, the review is empty, and origin is not
+// fetched.
+async function reviewUnreviewed(target) {
+  if (reportedRuns(target).length === 0) return { main: null, fetched: false, runs: [], cases: [] };
+  const fetchError = await fetchMainInBackground();
+  const main = tryGit(kitRoot, ['rev-parse', '--verify', '-q', 'refs/remotes/origin/main^{commit}']);
+  if (main === null) throw new Refused(`${fetchError ?? 'origin/main is not there'}, and this checkout holds no origin/main fetched before, so the review cannot tell which runs are unreviewed`);
   const runs = runOrder(unreviewedRuns(target, ledgerAt(main)).map(({ folder }) => reviewRun(folder)).filter((run) => run !== null));
   return {
     main,
+    fetched: fetchError === null,
+    ...(fetchError === null ? {} : { fetchError }),
     runs: runs.map(({ run, folder, createdAt, by, ref, cases }) => ({ run, folder, createdAt, by, ref, cases: cases.map((entry) => entry.case) })),
     cases: morningReview(runs),
   };
+}
+
+// The name of each run folder in `target` whose report has run, so that it
+// holds summary.md, in name order: none with no UAT_TARGET.
+const reportedRuns = (target) => (target ? runFolders(target).filter((folder) => existsSync(paths(folder).summary)).map((folder) => basename(folder)).sort() : []);
+
+// The longest the review waits for origin, before it reads the origin/main
+// fetched last instead.
+const REVIEW_FETCH_MS = 30_000;
+
+// Fetches origin's main into this checkout's repo as a process the board does
+// not wait on, so that it answers every other request meanwhile, with no
+// prompt for credentials, which nobody would answer: resolves with null, or
+// with why the fetch failed or took longer than REVIEW_FETCH_MS.
+function fetchMainInBackground() {
+  return new Promise((resolve) => {
+    const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' };
+    const child = spawn('git', ['-C', kitRoot, 'fetch', '-q', 'origin', 'main'], { env, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true, timeout: REVIEW_FETCH_MS });
+    let stderr = '';
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk;
+    });
+    child.on('error', (error) => resolve(`git fetch origin main failed: ${error.message}`));
+    child.on('close', (code, signal) => {
+      if (code === 0) resolve(null);
+      else resolve(`git fetch origin main failed: ${signal ? `no answer from origin in ${REVIEW_FETCH_MS / 1000} seconds` : stderr.trim() || `exit ${code}`}`);
+    });
+  });
 }
 
 // The run in `folder` as the review gathers it, its cases in run order with

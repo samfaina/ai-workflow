@@ -346,8 +346,14 @@ function reviewCase(entry) {
       ...entry.findings.environment.map((f) => el('li', {}, `Environment problem: ${f}`)),
     ]),
   );
-  details.open = reviewOpen.get(key) ?? entry.look.length > 0;
-  details.addEventListener('toggle', () => reviewOpen.set(key, details.open));
+  const folded = entry.look.length === 0;
+  details.open = reviewOpen.get(key) ?? !folded;
+  // The browser fires toggle for the line above too: only a state other than
+  // the case's own is the person's choice, kept across a refresh.
+  details.addEventListener('toggle', () => {
+    if (details.open === !folded) reviewOpen.delete(key);
+    else reviewOpen.set(key, details.open);
+  });
   return details;
 }
 
@@ -358,12 +364,14 @@ function reviewSection() {
   again.addEventListener('click', () => readReview());
   const error = review.error ? el('p', { class: 'error' }, `The review could not be read: ${review.error}`) : null;
   if (review.value === null) return [error ?? el('p', { class: 'muted' }, 'Reading the review…'), el('div', { class: 'actions' }, again)];
-  const { main, runs, cases } = review.value;
-  if (runs.length === 0) return [error, el('p', { class: 'muted' }, 'No unreviewed run in UAT_TARGET: every finished run\'s ledger change is on origin/main.'), el('div', { class: 'actions' }, again)];
+  const { main, runs, cases, fetchError } = review.value;
+  const stale = fetchError ? el('p', { class: 'card notice' }, `Read against the origin/main this checkout fetched last, since origin could not be fetched: ${fetchError}`) : null;
+  if (runs.length === 0) return [error, stale, el('p', { class: 'muted' }, 'No unreviewed run in UAT_TARGET: every finished run\'s ledger change is on origin/main.'), el('div', { class: 'actions' }, again)];
   const look = cases.filter((entry) => entry.look.length > 0);
   const clean = cases.filter((entry) => entry.look.length === 0);
   return [
     error,
+    stale,
     el('p', { class: 'muted' }, `${plural(runs.length, 'unreviewed run')}, whose ledger change is not on origin/main at ${main.slice(0, 12)}: ${look.length} ${look.length === 1 ? 'case needs' : 'cases need'} a look, and ${plural(clean.length, 'clean pass', 'clean passes')} ${clean.length === 1 ? 'is' : 'are'} folded.`),
     el('ul', {}, runs.map((run) => el('li', {}, el('code', {}, run.run), atRef(run), `, ${plural(run.cases.length, 'case')}, started ${run.createdAt}${run.by ? ` by the ${run.by}` : ''}: ${run.folder}`))),
     el('div', { class: 'actions' }, again),
@@ -438,7 +446,8 @@ function paint() {
 }
 
 // Reads the review anew, which fetches origin/main, so the page reads it when
-// it opens, when a run starts or ends, and when the person asks.
+// it opens, when a run starts or ends, when a run's report has run, and when
+// the person asks.
 async function readReview() {
   try {
     review = { value: await call('review'), error: null };
@@ -455,7 +464,9 @@ async function refresh() {
     const state = await call('state');
     lastState = state;
     paint();
-    const runs = state.runs.map((run) => run.run).join('\n');
+    // A run leaves the runs under way before its report runs, so the review
+    // is read again on either change.
+    const runs = JSON.stringify([state.runs.map((run) => run.run), state.reported]);
     if (runs !== runsSeen) {
       runsSeen = runs;
       readReview();

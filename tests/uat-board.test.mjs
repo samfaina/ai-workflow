@@ -4,7 +4,7 @@
 
 import assert from 'node:assert/strict';
 import { execFile, spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -729,13 +729,14 @@ const explains = 'the skill says what it is about to change';
 const names = 'it names the file it changed';
 const runs = 'its check passes';
 const quotes = 'it quotes the plan';
+const builds = 'it adds a build target';
 const reviewCases = [
   caseFile('clean', { order: 1, assertions: [holdsHello] }),
-  caseFile('uncited', { order: 2, assertions: [holdsHello, { judge: explains }, { judge: names }, { judge: quotes }] }),
+  caseFile('uncited', { order: 2, assertions: [holdsHello, { judge: explains }, { judge: names }, { judge: quotes }, { judge: builds }] }),
   caseFile('failed', { order: 3, assertions: [{ file: 'missing.md' }] }),
   caseFile('drifted', { order: 4 }),
   caseFile('reset', { order: 5 }),
-  caseFile('cited', { order: 6, assertions: [{ judge: explains }, { judge: names }, { judge: runs }, { judge: quotes }] }),
+  caseFile('cited', { order: 6, assertions: [{ judge: explains }, { judge: names }, { judge: runs }, { judge: quotes }, { judge: builds }] }),
   caseFile('skipped', { order: 7 }),
 ];
 
@@ -749,6 +750,7 @@ test('the review holds the cases of every unreviewed run, first each that needs 
       { criterion: explains, result: 'pass', evidence: 'it looked right' },
       { criterion: names, result: 'pass', evidence: 'docs/notes.md holds the note, at no line named' },
       { criterion: quotes, result: 'pass', evidence: 'the plan looked "fine"' },
+      { criterion: builds, result: 'pass', evidence: 'the target is in `Makefile`' },
     ]) },
     { case: 'failed', grades: { verdict: 'Fail', line: 'The skill never wrote missing.md.', judge: [], findings: [{ kind: 'skill', text: 'the skill stops before it writes' }, { kind: 'environment', text: 'the clone was slow' }] } },
     { case: 'drifted', drift: true, grades: passing('Done, after a question the case did not hold.') },
@@ -760,6 +762,7 @@ test('the review holds the cases of every unreviewed run, first each that needs 
       { criterion: names, result: 'pass', evidence: 'docs/notes.md:3 holds the note it wrote' },
       { criterion: runs, result: 'pass', evidence: 'the check printed `ok 3 tests`' },
       { criterion: quotes, result: 'pass', evidence: 'the plan opens “Add a note first”' },
+      { criterion: builds, result: 'pass', evidence: 'Makefile:12 holds the new target' },
     ]) },
     { case: 'skipped', skip: 'An assisted case, which only runs with a person.' },
   ], { launch: { by: 'board', ref: 'feature/x', commit: kit.originMain(), pid: 0, startedAt: '2026-01-01T00:00:00.000Z', endedAt: '2026-01-01T01:00:00.000Z', exit: 0 } });
@@ -768,6 +771,7 @@ test('the review holds the cases of every unreviewed run, first each that needs 
 
   assert.equal(review.status, 200, JSON.stringify(review.body));
   assert.equal(review.body.main, kit.originMain(), 'unreviewed against origin/main');
+  assert.equal(review.body.fetched, true);
   assert.deepEqual(review.body.runs.map(({ run, by, ref, cases }) => ({ run, by, ref, cases })), [
     { run: 'run-b', by: null, ref: null, cases: ['clean', 'uncited', 'failed', 'drifted'] },
     { run: 'run-a', by: 'board', ref: 'feature/x', cases: ['reset', 'cited', 'skipped'] },
@@ -797,18 +801,19 @@ test('the review holds the cases of every unreviewed run, first each that needs 
     look: ['not-passed'],
   });
   assert.deepEqual(byId.uncited.criteria[0], { criterion: explains, result: 'pass', evidence: 'it looked right', cited: false });
-  assert.deepEqual(byId.uncited.criteria.map((criterion) => criterion.cited), [false, false, false], 'a file named without its line, or a quote of one word, cites nothing');
-  assert.deepEqual(byId.cited.criteria.map((criterion) => criterion.cited), [true, true, true, true], "a quote, a file and line, a command's output, a typographic quote");
+  assert.deepEqual(byId.uncited.criteria.map((criterion) => criterion.cited), [false, false, false, false], 'a file named without its line, in backticks or not, or a quote of one word, cites nothing');
+  assert.deepEqual(byId.cited.criteria.map((criterion) => criterion.cited), [true, true, true, true, true], "a quote, a file and line, a command's output, a typographic quote, a file with no extension and its line");
   assert.deepEqual([byId.drifted.drift, byId.reset.resets, byId.reset.ref], [1, 1, 'feature/x']);
   assert.deepEqual([byId.skipped.verdict, byId.skipped.line, byId.skipped.assertions], ['Not run', 'An assisted case, which only runs with a person.', []]);
   assert.deepEqual(byId.clean.assertions, [{ name: 'README.md', ok: true }]);
 
   assert.deepEqual((await reviewOf(url)).body, review.body, 'the same review every time');
+  assert.deepEqual((await stateOf(url)).reported, ['run-a', 'run-b'], 'the state names each run whose report has run, for the page to read the review again when one is added');
 });
 
 test('a run whose ledger change is on origin/main, or whose report has not run, is not in the review, and with no finished run the review is empty', async (t) => {
   const { kit, url } = await kitBoard(t, [caseFile('a', { order: 1 }), caseFile('b', { order: 2 })], nothingToReplay);
-  assert.deepEqual((await reviewOf(url)).body, { main: null, runs: [], cases: [] }, 'no run folder yet');
+  assert.deepEqual((await reviewOf(url)).body, { main: null, fetched: false, runs: [], cases: [] }, 'no run folder yet');
   await fixtureRun(kit, 'first', [{ case: 'a', grades: passing('Done a.') }]);
   assert.deepEqual((await reviewOf(url)).body.runs.map((run) => run.run), ['first']);
 
@@ -825,4 +830,19 @@ test('a run whose ledger change is on origin/main, or whose report has not run, 
   assert.equal(review.body.main, kit.originMain());
   assert.deepEqual(review.body.runs.map((run) => run.run), ['second']);
   assert.deepEqual(review.body.cases.map((each) => [each.run, each.case, each.look]), [['second', 'b', []]]);
+});
+
+test('when origin cannot be fetched, the review is read against the origin/main fetched last, and says why', async (t) => {
+  const { kit, url } = await kitBoard(t, [caseFile('a', { order: 1 })], nothingToReplay);
+  await fixtureRun(kit, 'offline', [{ case: 'a', grades: passing('Done a.') }]);
+  const fetchedLast = kit.originMain();
+  renameSync(kit.origin, `${kit.origin}-unreachable`);
+
+  const review = await reviewOf(url);
+
+  assert.equal(review.status, 200, JSON.stringify(review.body));
+  assert.equal(review.body.main, fetchedLast);
+  assert.equal(review.body.fetched, false);
+  assert.match(review.body.fetchError, /git fetch origin main failed/);
+  assert.deepEqual(review.body.runs.map((run) => run.run), ['offline']);
 });
