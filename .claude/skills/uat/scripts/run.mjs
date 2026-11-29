@@ -71,6 +71,7 @@ import { fileURLToPath } from 'node:url';
 
 import { refused, serveBoard } from './board.mjs';
 import { CUT_OFF, cutOffAt, now, STOP_REASONS, stopReason } from './clock.mjs';
+import { CLOSING_FILE, closeStep } from './closing.mjs';
 import { auto, needsGitHub, PAUSE_FILE, QUOTA_STOPS, requirePwsh, thresholdsOf } from './driver.mjs';
 import { caseFileOf, fingerprint, fixtureFile, readCase, skillFolderOf } from './fingerprint.mjs';
 import { readJson, readJsonOrNull, writeJson } from './json-file.mjs';
@@ -923,6 +924,10 @@ function pauseOf(runDir, launched, running) {
 //   GET  /api/review  the morning review: every case of every unreviewed run,
 //                     sorted (review.mjs), against origin/main, fetched, or
 //                     the one fetched last when origin cannot be reached
+//   POST /api/close   { step, confirm?, links?, run? }: a step that closes the
+//                     review, from the batch issues to the pull request and
+//                     clean (closing.mjs), in two calls: what it would run,
+//                     then, with the confirmation of that, running it
 //
 // Each run it starts is a detached process whose output goes to the log in
 // its run folder, and the queue's to queue.log in UAT_TARGET, so that each
@@ -931,7 +936,7 @@ async function board(options) {
   const port = options.port ?? '0';
   if (!/^\d+$/.test(port) || Number(port) > 65535) usage(`board --port takes a port number, or 0 for a free one, not ${port}`);
   const casesDir = resolve(options['cases-dir'] ?? join(skillDir, 'cases'));
-  const lookUpIssues = openIssues(git(casesDir, ['rev-parse', '--show-toplevel']));
+  const { lookUp: lookUpIssues, cached: cachedIssues } = openIssues(git(casesDir, ['rev-parse', '--show-toplevel']));
   // The clone a copied /uat line names: UAT_SOURCE, or a placeholder to fill in.
   const source = process.env.UAT_SOURCE;
   const clone = source ? quoted(source) : '<clone>';
@@ -958,6 +963,7 @@ async function board(options) {
     'POST /api/stop': () => requestStop(target),
     'GET /api/log': (query) => runLog(target, query),
     'GET /api/review': () => reviewUnreviewed(target),
+    'POST /api/close': (body) => closeStep(() => closingNight(target, cachedIssues()), body),
   };
   print({ status: 'listening', url: await serveBoard({ port: Number(port), endpoints }) });
 }
@@ -1081,11 +1087,13 @@ const GH_ISSUE_LIST = 'gh issue list --state open --limit 1000 --json number,tit
 const ISSUES_REUSED_FOR_MS = 60_000;
 
 // The open issues of the repo `repoDir` is a clone of, as `status --issues`
-// reads them, listed by gh at most once a minute: { issues }, or { issues:
-// null, error } when gh cannot list them. It only ever reads the tracker.
+// reads them, listed by gh at most once a minute: `lookUp` returns { issues },
+// or { issues: null, error } when gh cannot list them, and `cached` the issues
+// gh listed last, or null, without running gh. It only ever reads the tracker.
 function openIssues(repoDir) {
   let last = null;
-  return () => {
+  const cached = () => last?.found.issues ?? null;
+  const lookUp = () => {
     if (last && now() - last.at < ISSUES_REUSED_FOR_MS) return last.found;
     // A fixed command line, through the shell so a gh.cmd on PATH runs too.
     const result = spawnSync(GH_ISSUE_LIST, { cwd: repoDir, shell: true, encoding: 'utf8' });
@@ -1099,6 +1107,7 @@ function openIssues(repoDir) {
     last = { at: now(), found };
     return found;
   };
+  return { lookUp, cached };
 }
 
 // The Markdown of `status`, from the state of UAT and its commit: the progress
@@ -1263,15 +1272,7 @@ function queueWorktree(target, commit) {
     git(kitRoot, ['worktree', 'add', '-q', '--no-track', '-B', QUEUE_BRANCH, worktree, commit]);
     return worktree;
   }
-  // git in a folder that is no worktree acts on the repo around it, which may
-  // be the person's own checkout.
-  const resolved = (dir, args) => {
-    const found = tryGit(dir, ['rev-parse', '--path-format=absolute', ...args]);
-    return found === null ? null : realpathSync.native(found);
-  };
-  const ours = resolved(worktree, ['--show-toplevel']) === realpathSync.native(worktree)
-    && resolved(worktree, ['--git-common-dir']) === resolved(kitRoot, ['--git-common-dir']);
-  if (!ours) throw new Refused(`${worktree} is not the queue's worktree of ${kitRoot}: move it out of ${target}, and the queue creates its worktree there`);
+  if (!isQueueWorktree(worktree)) throw new Refused(`${worktree} is not the queue's worktree of ${kitRoot}: move it out of ${target}, and the queue creates its worktree there`);
   // A commit on the branch that origin does not hold, such as a review not
   // pushed yet, would drop off it.
   const unpushed = git(worktree, ['rev-list', '--max-count=1', QUEUE_BRANCH, '--not', '--remotes=origin', '--tags']);
@@ -1280,6 +1281,18 @@ function queueWorktree(target, commit) {
   }
   git(worktree, ['checkout', '-q', '--no-track', '-B', QUEUE_BRANCH, commit]);
   return worktree;
+}
+
+// Whether `worktree` is a worktree of this checkout's repo, at its top. git in
+// a folder that is no worktree acts on the repo around it, which may be the
+// person's own checkout.
+function isQueueWorktree(worktree) {
+  const resolved = (dir, args) => {
+    const found = tryGit(dir, ['rev-parse', '--path-format=absolute', ...args]);
+    return found === null ? null : realpathSync.native(found);
+  };
+  return resolved(worktree, ['--show-toplevel']) === realpathSync.native(worktree)
+    && resolved(worktree, ['--git-common-dir']) === resolved(kitRoot, ['--git-common-dir']);
 }
 
 // The UAT ledger at `commit` of this checkout's repo, empty when it has none.
@@ -1448,6 +1461,72 @@ function reviewRun(folder) {
     };
   });
   return { run, folder, createdAt: state.createdAt, by: launched?.by ?? null, ref, cases };
+}
+
+// The night whose review the board closes (closing.mjs): every unreviewed run
+// in `target`, against the origin/main this checkout fetched last, as the
+// review read it, in the order the runs started, each with its verdicts, the
+// cases it recorded a result for, its summary, its ref, what closing recorded
+// in it and whether it was cleaned; and the queue's worktree, where each of
+// them ran its cases and so wrote its ledger change and drift, with its
+// branch and how to read its git and its ledger. A run that ran its cases
+// elsewhere, as one conducted from another checkout does, wrote its ledger
+// change there, so it is left out of the night and named as `elsewhere`.
+// `issues` are the open issues gh listed last, or null. It is refused with no
+// run to review in the worktree.
+function closingNight(target, issues) {
+  if (!target) throw new Refused('the board closes a review only with UAT_TARGET set, where the unreviewed runs are');
+  const main = tryGit(kitRoot, ['rev-parse', '--verify', '-q', 'refs/remotes/origin/main^{commit}']);
+  if (main === null) throw new Refused('this checkout holds no origin/main fetched, so no run can be told unreviewed: read the morning review, which fetches it, then close it');
+  const folders = unreviewedRuns(target, ledgerAt(main)).map(({ folder }) => folder);
+  if (folders.length === 0) throw new Refused(`no unreviewed run in ${target}, against origin/main at ${main}: there is no review to close`);
+  const worktree = join(target, WORKTREE);
+  if (!existsSync(worktree) || !isQueueWorktree(worktree)) throw new Refused(`${worktree} is not the queue's worktree of ${kitRoot}, where the night's review is committed`);
+  const casesDir = join(worktree, relative(kitRoot, join(skillDir, 'cases')));
+  const sameDir = (a, b) => existsSync(a) && existsSync(b) && realpathSync.native(a) === realpathSync.native(b);
+  const runs = runOrder(folders.map((folder) => {
+    const state = readJson(paths(folder).state);
+    const { steps, store, points, summary } = paths(folder);
+    return {
+      run: basename(folder),
+      folder,
+      createdAt: state.createdAt,
+      cases: state.cases,
+      verdicts: Object.fromEntries(state.cases.map((id) => [id, state.results[id]?.verdict ?? SKIPPED])),
+      recorded: state.cases.filter((id) => state.results[id] && state.results[id].verdict !== SKIPPED),
+      summary: readFileSync(summary, 'utf8'),
+      ref: readJsonOrNull(join(folder, LAUNCH_FILE))?.ref ?? null,
+      casesDir: state.casesDir,
+      closing: readJsonOrNull(join(folder, CLOSING_FILE)),
+      cleaned: ![steps, store, points].some((each) => existsSync(each)),
+    };
+  }));
+  const inWorktree = runs.filter((run) => sameDir(run.casesDir, casesDir));
+  const elsewhere = runs.filter((run) => !inWorktree.includes(run)).map(({ run, folder }) => ({ run, folder }));
+  if (inWorktree.length === 0) {
+    throw new Refused(`every unreviewed run in ${target} ran its cases outside the queue's worktree, so none of their ledger changes is in ${worktree}: close each where it ran, with report --issue, a commit and a pull request there`);
+  }
+  const inRepo = (path) => relative(kitRoot, path).replaceAll('\\', '/');
+  return {
+    worktree,
+    script: worktreeScript(worktree),
+    branch: QUEUE_BRANCH,
+    main,
+    runs: inWorktree,
+    elsewhere,
+    ledgerPath: inRepo(ledgerFile(join(skillDir, 'cases'))),
+    casesPath: inRepo(join(skillDir, 'cases')),
+    ledger: () => loadLedger(casesDir),
+    tracking: (cases) => (issues ? trackingIssues(issues, cases) : []),
+    git: (args, { allowFail = false } = {}) => (allowFail ? (tryGit(worktree, args) ?? '') : git(worktree, args)),
+    // A git command's output as it prints it, its leading spaces kept, as
+    // the columns of `status --porcelain` need.
+    gitRaw: (args) => {
+      const result = spawnSync('git', ['-C', worktree, ...args], { encoding: 'utf8' });
+      if (result.status !== 0) throw new Refused(`git ${args.join(' ')} failed in ${worktree}: ${result.stderr.trim()}`);
+      return result.stdout;
+    },
+  };
 }
 
 // The run.mjs of the queue's worktree, which runs each unattended run.

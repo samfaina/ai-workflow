@@ -187,6 +187,16 @@ describe('the UAT ledger', () => {
     assert.doesNotMatch(skill, /Case files changed by drift are the only changes/);
   });
 
+  test('Finish closes a night on the UAT board, one confirmed step at a time, in the board\'s order', () => {
+    const finish = textSection(skill, '## Finish');
+    assert.match(finish, /^A night closes on the \*\*UAT board\*\*, in its morning review/m);
+    const steps = [...finish.matchAll(/^\d\. (.*)$/gm)].map(([, step]) => step);
+    assert.equal(steps.length, 6);
+    for (const [i, word] of ['issue', 'report --issue', 'Commit the ledger', 'Push', 'pull request', 'clean'].entries()) assert.ok(steps[i].includes(word), `step ${i + 1}: ${steps[i]}`);
+    assert.match(finish, /The first shows its exact commands[^.]*and runs nothing/);
+    assert.match(finish, /Nothing leaves the machine before that second call/);
+  });
+
   test('Start shows the warning init gives for a kit checkout with uncommitted changes', () => {
     const start = textSection(skill, '## Start');
     assert.match(start, /When it prints a `warning`, show it to the person: this checkout has uncommitted changes/);

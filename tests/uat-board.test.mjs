@@ -9,7 +9,7 @@ import http from 'node:http';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 
-import { caseFile, fakeClaude, fakeGh, FIXED_TIME, fixedTimePlus, git, injectedClock, makeQueueKit, makeRun, runScript, tempDir, timesIn } from './uat-fixtures.mjs';
+import { caseFile, fakeClaude, fakeGh, FIXED_TIME, fixedTimePlus, git, injectedClock, jsonLinesOf, makeQueueKit, makeRun, runScript, tempDir, timesIn } from './uat-fixtures.mjs';
 
 // Makes the folder that holds the cases a git repo, as the kit is, with one
 // commit, so the board can read its release tags.
@@ -222,7 +222,7 @@ test('the board serves its page, and the page calls nothing but the board\'s end
   assert.ok(table, 'the page names its endpoints in one table');
   assert.match(html, /function call\(name\b/, 'and calls each one by its name in that table');
   const paths = [...table.matchAll(/'([^']*)'/g)].map(([, path]) => path);
-  assert.deepEqual(paths, ['/api/state', '/api/start', '/api/queue', '/api/stop', '/api/log', '/api/review']);
+  assert.deepEqual(paths, ['/api/state', '/api/start', '/api/queue', '/api/stop', '/api/log', '/api/review', '/api/close']);
   for (const path of paths) {
     const endpoint = await request(new URL(path, output.url));
     assert.notEqual(endpoint.body.message, `no ${path} on the board`, `${path} is one of the board's endpoints`);
@@ -323,7 +323,7 @@ const valueOf = (call, flag) => call.args[call.args.indexOf(flag) + 1];
 // a turn to wait for. With `at`, the board, the runs it starts and the fakes
 // read a fixed clock that reads `at` until the test moves it: a wait for the
 // five-hour window then lasts until the test asks for a stop.
-async function kitBoard(t, cases, script, { at } = {}) {
+async function kitBoard(t, cases, script, { at, issues = [] } = {}) {
   // The kit's temp folder goes last, once each run left alive when a test
   // fails is killed: the hooks of a test run in the order they were added, so
   // the folder's own would go first, with the launch records that name the
@@ -343,9 +343,9 @@ async function kitBoard(t, cases, script, { at } = {}) {
   const held = join(kit.root, 'held');
   const clock = at === undefined ? null : injectedClock(kit, {}, at);
   const claude = fakeClaude({ ...kit, clock }, script(held));
-  const { output, child } = await startBoardFrom(t, kit.script, kitEnv(kit, claude));
+  const { output, child } = await startBoardFrom(t, kit.script, kitEnv(kit, claude, issues));
   board = child;
-  return { kit, claude, held, url: output.url, board };
+  return { kit, claude, held, url: output.url, board, ghCalls: () => jsonLinesOf(join(kit.root, 'fake-gh', 'calls.jsonl')) };
 }
 
 // Runs `removal`, a temp folder's, and runs it again while Windows still holds
@@ -363,8 +363,10 @@ async function removeWhenFree(removal) {
   }
 }
 
-// The environment of a kit's board: its fakes, its clone and its UAT_TARGET.
-const kitEnv = (kit, claude) => ({ ...fakeGh(kit.root, [], claude.env).env, UAT_SOURCE: kit.source, UAT_TARGET: kit.target });
+// The environment of a kit's board: its fakes, the open `issues` the fake gh
+// lists, its clone, its UAT_TARGET, and who commits there.
+const kitEnv = (kit, claude, issues = []) => ({ ...fakeGh(kit.root, issues, claude.env).env, ...COMMITTER, UAT_SOURCE: kit.source, UAT_TARGET: kit.target });
+const COMMITTER = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
 
 // A POST of `body` as JSON to the board's `path`.
 async function post(url, path, body = {}) {
@@ -686,14 +688,15 @@ test('the log endpoint returns a run\'s log from where the last read ended, as i
 // `steps` is one case's step, in order, graded with its `grades`, or skipped
 // with `skip`, after a reset of its first try with `reset`, and with a drift
 // answer recorded with `drift`. The run's report runs unless `finished` is
-// false. `launch` is the launch record a board or queue start leaves. Each
+// false. `launch` is the launch record a board or queue start leaves, and
+// `script` the run.mjs that makes the run, the kit's by default. Each
 // command runs as a process the test awaits, never one it blocks on: a test
 // blocked past the board's keep-alive timeout would reuse a connection the
 // board has closed.
-async function fixtureRun(kit, name, steps, { finished = true, launch } = {}) {
+async function fixtureRun(kit, name, steps, { finished = true, launch, script = kit.script } = {}) {
   const runDir = join(kit.target, name);
   const cli = (command, ...args) => new Promise((resolve, reject) => {
-    execFile(process.execPath, [kit.script, command, '--run', runDir, ...args], { encoding: 'utf8' }, (error, stdout, stderr) => {
+    execFile(process.execPath, [script, command, '--run', runDir, ...args], { encoding: 'utf8' }, (error, stdout, stderr) => {
       if (error) reject(new Error(`${command} failed: ${stdout}${stderr}`));
       else resolve();
     });
@@ -845,4 +848,180 @@ test('when origin cannot be fetched, the review is read against the origin/main 
   assert.equal(review.body.fetched, false);
   assert.match(review.body.fetchError, /git fetch origin main failed/);
   assert.deepEqual(review.body.runs.map((run) => run.run), ['offline']);
+});
+
+// Closing the morning review: the night's runs in the queue's worktree, and
+// the steps from the batch issues to the pull request, each in two calls.
+
+const close = (url, body) => post(url, '/api/close', body);
+const STEPS = ['issue', 'report', 'commit', 'push', 'pr', 'clean'];
+
+// A night of two unreviewed runs in the queue's worktree: `a`, which the
+// board started and passed, and `run-b`, conducted there by hand, where `b`
+// failed after a drift answer. An open "UAT batch 7" issue tracks `b`, and the
+// board has listed it.
+async function closingNight(t) {
+  const board = await kitBoard(t, [caseFile('a', { order: 1 }), caseFile('b', { order: 2 })], () => ({ turns: [{ text: 'Done a.' }], judgements: [{ grade: pass }] }), {
+    issues: [{ number: 7, title: 'UAT batch 7', body: 'Runs:\n\n--cases b\n' }],
+  });
+  const { kit, url } = board;
+  const started = await post(url, '/api/start', { cases: 'a' });
+  assert.equal(started.status, 200, JSON.stringify(started.body));
+  await ended(started.body.folder);
+  const worktree = join(kit.target, 'worktree');
+  const script = join(worktree, '.claude', 'skills', 'uat', 'scripts', 'run.mjs');
+  const runB = await fixtureRun(kit, 'run-b', [{ case: 'b', drift: true, grades: fail }], { script });
+  await stateOf(url);
+  return { ...board, worktree, script, runA: started.body.folder, nameA: started.body.run, runB };
+}
+
+// The parts of a step's commands that say what runs: where, what, and its input.
+const ran = (commands) => commands.map(({ cwd, argv, input }) => ({ cwd: realpathSync.native(cwd), argv, ...(input === undefined ? {} : { input }) }));
+
+test('the issue step returns its exact gh command and runs nothing, refuses a confirmation of another command, and once confirmed opens each batch\'s issue or links the open one', async (t) => {
+  const night = await closingNight(t);
+  const { kit, url, worktree, runA, runB } = night;
+  // Conducted from the kit checkout, so its ledger change is there, not in the worktree.
+  const byHand = await fixtureRun(kit, 'by-hand', [{ case: 'a', grades: passing('Done a by hand.') }]);
+  const before = night.ghCalls().length;
+
+  const plan = await close(url, { step: 'issue' });
+
+  assert.equal(plan.status, 200, JSON.stringify(plan.body));
+  assert.equal(plan.body.status, 'confirm');
+  const [command] = plan.body.commands;
+  assert.deepEqual(plan.body.commands.map((each) => [each.cwd, each.argv]), [[command.cwd, ['gh', 'issue', 'create', '--title', 'UAT batch from a, 1 case', '--body-file', '-']]]);
+  assert.ok(sameFolder(command.cwd, worktree), 'in the queue\'s worktree');
+  assert.equal(command.line, 'gh issue create --title "UAT batch from a, 1 case" --body-file -');
+  assert.match(command.input, /^--cases a$/m, 'the body names the batch\'s --cases list on a line of its own');
+  assert.doesNotMatch(command.input, /[A-Za-z]:\|\/tmp\/|uat-/, 'and no path');
+  assert.deepEqual(plan.body.links, [{ cases: ['b'], runs: ['run-b'], issue: 7 }]);
+  assert.deepEqual(plan.body.elsewhere, [{ run: 'by-hand', folder: byHand }], 'a run whose ledger change is elsewhere is named, and left out');
+  assert.equal(night.ghCalls().length, before, 'the first call runs nothing');
+  assert.equal(existsSync(join(runB, 'closing.json')), false);
+
+  const other = await close(url, { step: 'issue', confirm: 'f'.repeat(64) });
+  const misplaced = await close(url, { step: 'report', confirm: plan.body.confirm });
+
+  assert.equal(other.status, 409, JSON.stringify(other.body));
+  assert.match(other.body.message, /not a confirmation of the commands the issue step runs now/);
+  assert.equal(misplaced.status, 409, JSON.stringify(misplaced.body));
+  assert.equal(night.ghCalls().length, before, 'a refused confirmation runs nothing');
+
+  const confirmed = await close(url, { step: 'issue', confirm: plan.body.confirm });
+
+  assert.equal(confirmed.status, 200, JSON.stringify(confirmed.body));
+  assert.equal(confirmed.body.status, 'ran');
+  const created = night.ghCalls().slice(before);
+  assert.deepEqual(created.map((call) => call.args), [command.argv.slice(1)]);
+  assert.equal(created[0].stdin, command.input);
+  assert.deepEqual([readJson(join(runA, 'closing.json')).issue, readJson(join(runB, 'closing.json')).issue], [100, 7]);
+  assert.equal((await close(url, { step: 'issue' })).body.status, 'done');
+});
+
+// Runs `step` in its two calls: what it would run, which must run nothing,
+// then the run of that, confirmed. Returns the first call's answer.
+async function confirmStep(night, body) {
+  const calls = night.ghCalls().length;
+  const plan = await close(night.url, body);
+  assert.equal(plan.status, 200, JSON.stringify(plan.body));
+  assert.equal(plan.body.status, 'confirm', JSON.stringify(plan.body));
+  assert.equal(night.ghCalls().length, calls, `the first call of ${body.step} runs nothing`);
+  const confirmed = await close(night.url, { ...body, confirm: plan.body.confirm });
+  assert.equal(confirmed.status, 200, JSON.stringify(confirmed.body));
+  assert.equal(confirmed.body.status, 'ran');
+  assert.equal((await close(night.url, body)).body.status, 'done', `${body.step} is done once it ran`);
+  return plan.body;
+}
+
+test('confirmed in order, the steps leave one commit of the ledger and drift of every unreviewed run, a pushed branch, and one pull request that closes or links each batch issue', async (t) => {
+  const night = await closingNight(t);
+  const { kit, url, worktree, script, runA, runB, nameA } = night;
+
+  // Each step waits for the one before it.
+  for (const step of ['report', 'commit', 'push', 'pr']) {
+    const early = await close(url, { step });
+    assert.equal(early.status, 409, `${step}: ${JSON.stringify(early.body)}`);
+    assert.match(early.body.message, /comes after the \w+ step, which has commands left to run/);
+  }
+  const unknown = await close(url, { step: 'merge' });
+  assert.equal(unknown.status, 400, JSON.stringify(unknown.body));
+
+  await confirmStep(night, { step: 'issue' });
+  const report = await confirmStep(night, { step: 'report' });
+  assert.deepEqual(ran(report.commands), [
+    { cwd: realpathSync.native(worktree), argv: [process.execPath, script, 'report', '--run', runA, '--issue', '100'] },
+    { cwd: realpathSync.native(worktree), argv: [process.execPath, script, 'report', '--run', runB, '--issue', '7'] },
+  ]);
+  const ledger = readJson(join(worktree, '.claude', 'skills', 'uat', 'ledger.json'));
+  assert.deepEqual([ledger.a.issue, ledger.b.issue], [100, 7]);
+
+  const changed = git(worktree, 'status', '--porcelain');
+  const commit = await confirmStep(night, { step: 'commit' });
+  assert.deepEqual(commit.files, ['.claude/skills/uat/cases/b.json', '.claude/skills/uat/ledger.json'], 'the ledger, and the case the drift changed');
+  assert.deepEqual(commit.commands.map((each) => each.argv.slice(0, 2)), [['git', 'add'], ['git', 'commit']]);
+  assert.match(commit.commands[1].line, /^git commit -q -m "chore\(uat\): the ledger and drift of 2 UAT runs, [^"]*" -- /);
+  assert.notEqual(changed, '');
+  assert.equal(git(worktree, 'status', '--porcelain'), '', 'nothing left uncommitted');
+  assert.equal(git(worktree, 'rev-list', '--count', `${kit.originMain()}..uat/queue`), '1', 'one commit for the night');
+  assert.deepEqual(git(worktree, 'show', '--name-only', '--format=', 'uat/queue').split('\n'), commit.files);
+
+  const push = await confirmStep(night, { step: 'push' });
+  assert.deepEqual(push.commands.map((each) => each.line), ['git push origin uat/queue']);
+  assert.equal(git(kit.origin, 'rev-parse', 'uat/queue'), git(worktree, 'rev-parse', 'uat/queue'), 'origin holds the branch');
+
+  const before = night.ghCalls().length;
+  const pr = await confirmStep(night, { step: 'pr' });
+  const [opened] = night.ghCalls().slice(before);
+  assert.deepEqual(opened.args, ['pr', 'create', '--base', 'main', '--head', 'uat/queue', '--title', pr.commands[0].argv[8], '--body-file', '-']);
+  assert.match(pr.commands[0].argv[8], /^UAT review of 2 runs, from \d{4}-\d\d-\d\d$/);
+  assert.equal(opened.stdin, pr.commands[0].input);
+  assert.match(opened.stdin, /^Closes #100$/m, 'a closes the issue its pass reports');
+  assert.match(opened.stdin, /^Refs #7$/m, 'b failed, so its issue stays open, linked');
+  assert.ok(opened.stdin.includes(`\`${nameA}\``) && opened.stdin.includes('`run-b`'), 'each run named');
+  assert.doesNotMatch(opened.stdin, /[A-Za-z]:\|\/tmp\/|uat-/, 'and no path');
+  for (const folder of [runA, runB]) assert.equal(readJson(join(folder, 'closing.json')).pr, 'https://github.com/uat/scratch/pull/101');
+  assert.deepEqual(night.ghCalls().filter((call) => call.args[1] === 'create').map((call) => call.args.slice(0, 2).join(' ')), ['issue create', 'pr create'], 'one issue and one pull request');
+});
+
+test('clean, once the pull request is open, names each case of the run that did not pass before it runs, and keeps the run\'s record', async (t) => {
+  const night = await closingNight(t);
+  const { url, script, runA, runB, nameA } = night;
+  const early = await close(url, { step: 'clean', run: 'run-b' });
+  assert.equal(early.status, 409, JSON.stringify(early.body));
+  for (const step of ['issue', 'report', 'commit', 'push', 'pr']) await confirmStep(night, { step });
+
+  const passed = await close(url, { step: 'clean', run: nameA });
+  const unnamed = await close(url, { step: 'clean' });
+  const nowhere = await close(url, { step: 'clean', run: 'nowhere' });
+  const cleaned = await confirmStep(night, { step: 'clean', run: 'run-b' });
+
+  assert.deepEqual([passed.body.notPassed, passed.body.warning], [[], null]);
+  assert.equal(unnamed.status, 400, JSON.stringify(unnamed.body));
+  assert.equal(nowhere.status, 404, JSON.stringify(nowhere.body));
+  assert.deepEqual(cleaned.notPassed, [{ case: 'b', verdict: 'Fail' }]);
+  assert.match(cleaned.warning, /^b \(Fail\) did not pass: clean deletes its working copy and session log/);
+  assert.deepEqual(ran(cleaned.commands).map((each) => each.argv), [[process.execPath, script, 'clean', '--run', runB]]);
+  assert.equal(existsSync(join(runB, 'steps')), false, 'its working copies are gone');
+  for (const kept of ['summary.md', 'review.md', 'state.json']) assert.ok(existsSync(join(runB, kept)), kept);
+  assert.ok(existsSync(join(runA, 'steps')), 'a run not cleaned keeps its working copies');
+});
+
+test('the page offers the steps that close the review in their order, each showing its commands and their input before the button that runs them', async (t) => {
+  const run = makeRun(t, [caseFile('a', { order: 1 })]);
+  commitKit(run);
+  const gh = fakeGh(run.root, []);
+  const { output } = await startBoard(t, gh.env, '--cases-dir', run.casesDir);
+  const html = await (await fetch(output.url, { signal: AbortSignal.timeout(BOARD_WAIT) })).text();
+
+  const table = html.match(/const CLOSE_STEPS = \[([\s\S]*?)\n\];/)?.[1];
+  assert.ok(table, 'the page names the steps in one table');
+  assert.deepEqual([...table.matchAll(/^\s*\['(\w+)'/gm)].map(([, step]) => step), STEPS);
+  // A step's card shows each command's line and input, then its button,
+  // which sends back the confirmation of what it showed.
+  const card = html.match(/function stepCard\([\s\S]*?\n\}/)?.[0];
+  assert.ok(card, 'one function draws a step');
+  assert.ok(card.indexOf('command.line') < card.indexOf('actionButton('), 'the commands come before the button that runs them');
+  assert.match(card, /confirm: plan\.confirm/, 'which sends back the confirmation of what the step showed');
+  assert.match(card, /command\.input/);
 });
