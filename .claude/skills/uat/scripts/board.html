@@ -240,6 +240,9 @@ function logView(key, label = 'Log') {
 // The ref of a run started at one other than main, or null.
 const offMain = (run) => (run.ref && run.ref !== 'main' ? run.ref : null);
 
+// The ref of `run`, a run or a case of the review, marked, when it is not main.
+const atRef = (run) => (offMain(run) ? [' at ', el('span', { class: 'ref' }, run.ref)] : []);
+
 // Who started the run, and at what ref when it is not main.
 function startedBy(run) {
   if (!run.by) return '';
@@ -289,10 +292,9 @@ function runCard(run, index, { batch }) {
 
 function runUnderWay(run) {
   const done = run.verdicts.length;
-  const atRef = offMain(run) ? [' at ', el('span', { class: 'ref' }, run.ref)] : [];
   const liveness = run.by === null ? null : el('li', {}, run.alive ? 'Its process is running.' : 'No process runs it now: it is left under way, without its report.');
   return el('div', { class: 'card' },
-    el('h3', {}, el('code', {}, run.run), atRef, ` — ${done} of ${run.cases} cases done`),
+    el('h3', {}, el('code', {}, run.run), atRef(run), ` — ${done} of ${run.cases} cases done`),
     el('p', { class: 'muted' }, `${run.folder}, started ${run.createdAt}${startedBy(run)}`),
     el('ul', {},
       liveness,
@@ -330,9 +332,8 @@ const titledList = (title, items) => (items.length === 0 ? null : [el('p', {}, e
 // One case of the review: what review.md holds of it, and why it needs a look.
 function reviewCase(entry) {
   const key = `${entry.run}/${entry.case}`;
-  const atRef = offMain(entry) ? [' at ', el('span', { class: 'ref' }, entry.ref)] : [];
   const details = el('details', { class: entry.look.length > 0 ? 'case look' : 'case', 'data-keep': 'review' },
-    el('summary', {}, el('strong', { class: `verdict-${entry.verdict}` }, entry.verdict), ': ', entry.title, ' — ', el('code', {}, entry.run), atRef),
+    el('summary', {}, el('strong', { class: `verdict-${entry.verdict}` }, entry.verdict), ': ', entry.title, ' — ', el('code', {}, entry.run), atRef(entry)),
     entry.look.length === 0 ? null : el('ul', {}, entry.look.map((reason) => el('li', { class: 'notice' }, (LOOK[reason] ?? (() => reason))(entry)))),
     el('p', {}, 'Case ', el('code', {}, entry.case), '. ', entry.line),
     titledList('Assertions', entry.assertions.map((a) => el('li', {}, `${a.ok ? 'pass' : 'fail'}: ${a.name}${a.detail ? `: ${a.detail}` : ''}`))),
@@ -364,7 +365,7 @@ function reviewSection() {
   return [
     error,
     el('p', { class: 'muted' }, `${plural(runs.length, 'unreviewed run')}, whose ledger change is not on origin/main at ${main.slice(0, 12)}: ${look.length} ${look.length === 1 ? 'case needs' : 'cases need'} a look, and ${plural(clean.length, 'clean pass', 'clean passes')} ${clean.length === 1 ? 'is' : 'are'} folded.`),
-    el('ul', {}, runs.map((run) => el('li', {}, el('code', {}, run.run), offMain(run) ? [' at ', el('span', { class: 'ref' }, run.ref)] : [], `, ${plural(run.cases.length, 'case')}, started ${run.createdAt}${run.by ? ` by the ${run.by}` : ''}: ${run.folder}`))),
+    el('ul', {}, runs.map((run) => el('li', {}, el('code', {}, run.run), atRef(run), `, ${plural(run.cases.length, 'case')}, started ${run.createdAt}${run.by ? ` by the ${run.by}` : ''}: ${run.folder}`))),
     el('div', { class: 'actions' }, again),
     el('h3', {}, look.length === 0 ? 'No case needs a look' : `${plural(look.length, 'case needs', 'cases need')} a look`),
     look.map(reviewCase),

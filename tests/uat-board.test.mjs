@@ -726,31 +726,39 @@ const passing = (line, judge = []) => ({ verdict: 'Pass', line, judge, findings:
 
 const holdsHello = { file: 'README.md', matches: 'hello' };
 const explains = 'the skill says what it is about to change';
+const names = 'it names the file it changed';
+const runs = 'its check passes';
+const quotes = 'it quotes the plan';
 const reviewCases = [
   caseFile('clean', { order: 1, assertions: [holdsHello] }),
-  caseFile('uncited', { order: 2, assertions: [holdsHello, { judge: explains }] }),
+  caseFile('uncited', { order: 2, assertions: [holdsHello, { judge: explains }, { judge: names }] }),
   caseFile('failed', { order: 3, assertions: [{ file: 'missing.md' }] }),
   caseFile('drifted', { order: 4 }),
   caseFile('reset', { order: 5 }),
-  caseFile('cited', { order: 6, assertions: [{ judge: explains }, { judge: 'it names the file it changed' }] }),
+  caseFile('cited', { order: 6, assertions: [{ judge: explains }, { judge: names }, { judge: runs }, { judge: quotes }] }),
   caseFile('skipped', { order: 7 }),
 ];
 
 test('the review holds the cases of every unreviewed run, first each that needs a look and why, then each clean pass, with what review.md holds and the ref of a run not at main', async (t) => {
   const { kit, url } = await kitBoard(t, reviewCases, nothingToReplay);
-  // The earlier run's folder sorts after the later one's by name: the order
+  // The earlier run's folder, run-b, sorts after the later one's by name: the order
   // follows when each run started, never the folder names.
-  await fixtureRun(kit, 'night-b', [
+  await fixtureRun(kit, 'run-b', [
     { case: 'clean', grades: passing('README.md still says hello.') },
-    { case: 'uncited', grades: passing('The skill explained itself.', [{ criterion: explains, result: 'pass', evidence: 'it looked right' }]) },
+    { case: 'uncited', grades: passing('The skill explained itself.', [
+      { criterion: explains, result: 'pass', evidence: 'it looked right' },
+      { criterion: names, result: 'pass', evidence: 'docs/notes.md holds the note, at no line named' },
+    ]) },
     { case: 'failed', grades: { verdict: 'Fail', line: 'The skill never wrote missing.md.', judge: [], findings: [{ kind: 'skill', text: 'the skill stops before it writes' }, { kind: 'environment', text: 'the clone was slow' }] } },
     { case: 'drifted', drift: true, grades: passing('Done, after a question the case did not hold.') },
   ]);
-  await fixtureRun(kit, 'night-a', [
+  await fixtureRun(kit, 'run-a', [
     { case: 'reset', reset: true, grades: passing('Done on its second try.') },
     { case: 'cited', grades: passing('The skill said what it changed.', [
       { criterion: explains, result: 'pass', evidence: 'its last message says "I will add a note to README.md"' },
-      { criterion: 'it names the file it changed', result: 'pass', evidence: 'docs/notes.md:3 holds the note it wrote' },
+      { criterion: names, result: 'pass', evidence: 'docs/notes.md:3 holds the note it wrote' },
+      { criterion: runs, result: 'pass', evidence: 'the check printed `ok 3 tests`' },
+      { criterion: quotes, result: 'pass', evidence: 'the plan opens “Add a note first”' },
     ]) },
     { case: 'skipped', skip: 'An assisted case, which only runs with a person.' },
   ], { launch: { by: 'board', ref: 'feature/x', commit: kit.originMain(), pid: 0, startedAt: '2026-01-01T00:00:00.000Z', endedAt: '2026-01-01T01:00:00.000Z', exit: 0 } });
@@ -760,8 +768,8 @@ test('the review holds the cases of every unreviewed run, first each that needs 
   assert.equal(review.status, 200, JSON.stringify(review.body));
   assert.equal(review.body.main, kit.originMain(), 'unreviewed against origin/main');
   assert.deepEqual(review.body.runs.map(({ run, by, ref, cases }) => ({ run, by, ref, cases })), [
-    { run: 'night-b', by: null, ref: null, cases: ['clean', 'uncited', 'failed', 'drifted'] },
-    { run: 'night-a', by: 'board', ref: 'feature/x', cases: ['reset', 'cited', 'skipped'] },
+    { run: 'run-b', by: null, ref: null, cases: ['clean', 'uncited', 'failed', 'drifted'] },
+    { run: 'run-a', by: 'board', ref: 'feature/x', cases: ['reset', 'cited', 'skipped'] },
   ]);
   assert.deepEqual(review.body.cases.map((each) => [each.case, each.look]), [
     ['failed', ['not-passed']],
@@ -774,7 +782,7 @@ test('the review holds the cases of every unreviewed run, first each that needs 
   ]);
   const byId = Object.fromEntries(review.body.cases.map((each) => [each.case, each]));
   assert.deepEqual(byId.failed, {
-    run: 'night-b',
+    run: 'run-b',
     ref: null,
     case: 'failed',
     title: 'failed',
@@ -787,8 +795,9 @@ test('the review holds the cases of every unreviewed run, first each that needs 
     resets: 0,
     look: ['not-passed'],
   });
-  assert.deepEqual(byId.uncited.criteria, [{ criterion: explains, result: 'pass', evidence: 'it looked right', cited: false }]);
-  assert.deepEqual(byId.cited.criteria.map((criterion) => criterion.cited), [true, true]);
+  assert.deepEqual(byId.uncited.criteria[0], { criterion: explains, result: 'pass', evidence: 'it looked right', cited: false });
+  assert.deepEqual(byId.uncited.criteria.map((criterion) => criterion.cited), [false, false], 'a file named without its line cites nothing');
+  assert.deepEqual(byId.cited.criteria.map((criterion) => criterion.cited), [true, true, true, true], "a quote, a file and line, a command's output, a typographic quote");
   assert.deepEqual([byId.drifted.drift, byId.reset.resets, byId.reset.ref], [1, 1, 'feature/x']);
   assert.deepEqual([byId.skipped.verdict, byId.skipped.line, byId.skipped.assertions], ['Not run', 'An assisted case, which only runs with a person.', []]);
   assert.deepEqual(byId.clean.assertions, [{ name: 'README.md', ok: true }]);

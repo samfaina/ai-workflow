@@ -19,10 +19,11 @@
 
 export const LOOK_REASONS = ['not-passed', 'drift', 'reset', 'uncited-evidence'];
 
-// Whether `evidence` cites what a reader can check, as GRADING.md asks for: a
-// quote, in double quotes, typographic quotes or backticks, or a file named by
-// a path with a folder, or by its name and a line (`SKILL.md:12`).
-const CITATION = [/"[^"\n]+"/, /“[^”\n]+”/, /`[^`\n]+`/, /[\w.-]+\/[\w./-]*[\w-]\.[\w]+/, /[\w-]+\.[A-Za-z]\w*:\d+/];
+// Whether `evidence` cites what a reader can check, as GRADING.md asks for:
+// a quote or a command's output, quoted in double quotes, typographic quotes
+// or backticks, or a file and line (`SKILL.md:12`, `docs/plan.md:3`). A file
+// named without its line is not enough.
+const CITATION = [/"[^"\n]+"/, /“[^”\n]+”/, /`[^`]+`/, /[\w-]+\.[A-Za-z]\w*:\d+/];
 export const cites = (evidence) => typeof evidence === 'string' && CITATION.some((pattern) => pattern.test(evidence));
 
 // Why the case `entry` needs a look, as LOOK_REASONS names them in their

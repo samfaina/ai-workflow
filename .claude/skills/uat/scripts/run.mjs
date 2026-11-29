@@ -532,7 +532,7 @@ function reset(options) {
   const restorer = restorerOf(id);
   const ids = state.cases.filter((caseId) => started(caseId) && restorerOf(caseId) === restorer);
   const failed = [];
-  // How many times each case was reset, which the morning review shows first.
+  // How many times each case was reset, a reason the morning review opens it.
   state.resets ??= {};
   for (const caseId of ids) {
     for (const tag of [`point/${caseId}`, `point-base/${caseId}`]) tryGit(store, ['update-ref', '-d', `refs/tags/${tag}`]);
@@ -1366,7 +1366,7 @@ function refuseUnreviewed(target, commit) {
 function reviewUnreviewed(target) {
   if (!target || !runFolders(target).some((folder) => existsSync(paths(folder).summary))) return { main: null, runs: [], cases: [] };
   const main = fetchMain();
-  const runs = runOrder(unreviewedRuns(target, ledgerAt(main)).flatMap(({ folder }) => reviewRun(folder)));
+  const runs = runOrder(unreviewedRuns(target, ledgerAt(main)).map(({ folder }) => reviewRun(folder)).filter((run) => run !== null));
   return {
     main,
     runs: runs.map(({ run, folder, createdAt, by, ref, cases }) => ({ run, folder, createdAt, by, ref, cases: cases.map((entry) => entry.case) })),
@@ -1375,10 +1375,11 @@ function reviewUnreviewed(target) {
 }
 
 // The run in `folder` as the review gathers it, its cases in run order with
-// what review.md holds of each, or none when its state cannot be read.
+// what review.md holds of each, or null when its state cannot be read, as a
+// run written over since unreviewedRuns read it may leave it.
 function reviewRun(folder) {
   const state = readJsonOrNull(paths(folder).state);
-  if (!Array.isArray(state?.cases) || !state.results) return [];
+  if (!Array.isArray(state?.cases) || !state.results) return null;
   const launched = readJsonOrNull(join(folder, LAUNCH_FILE));
   const run = basename(folder);
   const ref = launched?.ref ?? null;
@@ -1399,7 +1400,7 @@ function reviewRun(folder) {
       resets: state.resets?.[id] ?? 0,
     };
   });
-  return [{ run, folder, createdAt: state.createdAt, by: launched?.by ?? null, ref, cases }];
+  return { run, folder, createdAt: state.createdAt, by: launched?.by ?? null, ref, cases };
 }
 
 // The run.mjs of the queue's worktree, which runs each unattended run.
