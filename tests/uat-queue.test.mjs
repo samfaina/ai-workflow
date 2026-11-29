@@ -174,6 +174,43 @@ test('the queue refuses to start while another queue holds UAT_TARGET, and a hol
   assert.equal(existsSync(hold), false, 'the queue lets UAT_TARGET go when it ends');
 });
 
+test('a queue started with a hold handed to it takes UAT_TARGET over from the live process that handed it, before anything rewrites queue.json, and runs', async (t) => {
+  const kit = makeQueueKit(t, [caseFile('a', { order: 1 })]);
+  const go = join(kit.root, 'go');
+  const { claude, env } = queueEnv(kit, { turns: [{ text: 'Done.', waitFor: go }], judgements: [{ grade: pass }] });
+  const hold = join(kit.target, 'queue.json');
+  // The test process stands in for the board that started the queue.
+  const board = { pid: process.pid, startedAt: new Date().toISOString() };
+  writeFileSync(hold, JSON.stringify(board));
+
+  const child = spawn(process.execPath, [kit.script, 'queue'], { env: { ...env, UAT_HANDED_HOLD: JSON.stringify(board) }, stdio: 'ignore' });
+  const exited = new Promise((resolve) => child.once('exit', resolve));
+  await until(() => claude.sessions().length === 1 || child.exitCode !== null, 'the case session of a');
+  const during = readJson(hold);
+  writeFileSync(go, '');
+
+  assert.equal(await exited, 0);
+  assert.equal(during.pid, child.pid, 'queue.json names the queue');
+  assert.deepEqual(claude.sessions().map((call) => call.prompt), ['/a']);
+  assert.equal(existsSync(hold), false, 'the queue lets UAT_TARGET go when it ends');
+});
+
+test('a queue started with a hold handed to it is refused while queue.json names another live process, and leaves that hold as it was', (t) => {
+  const kit = makeQueueKit(t, [caseFile('a', { order: 1 })]);
+  const { claude, env } = queueEnv(kit, { turns: [], judgements: [] });
+  const hold = join(kit.target, 'queue.json');
+  const other = JSON.stringify({ pid: process.pid, startedAt: '2026-01-01T09:00:00.000Z' });
+  writeFileSync(hold, other);
+  const handed = { pid: process.pid, startedAt: '2026-01-01T08:00:00.000Z' };
+
+  const refused = queue(kit, { ...env, UAT_HANDED_HOLD: JSON.stringify(handed) });
+
+  assert.equal(refused.status, 1, refused.report);
+  assert.match(refused.output.message, new RegExp(`another UAT queue is under way .*process ${process.pid}`));
+  assert.equal(readFileSync(hold, 'utf8'), other);
+  assert.deepEqual(claude.sessions(), []);
+});
+
 // Resolves once `ready()` holds, checking every 50 ms for up to a minute.
 async function until(ready, what) {
   for (const started = Date.now(); !ready(); await new Promise((resolve) => setTimeout(resolve, 50))) {

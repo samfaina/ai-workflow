@@ -68,6 +68,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { closeSync, cpSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 import { refused, serveBoard } from './board.mjs';
@@ -75,6 +76,7 @@ import { CUT_OFF, cutOffAt, now, STOP_REASONS, stopReason } from './clock.mjs';
 import { CLOSING_FILE, closeStep } from './closing.mjs';
 import { auto, needsGitHub, PAUSE_FILE, QUOTA_STOPS, requirePwsh, thresholdsOf } from './driver.mjs';
 import { caseFileOf, fingerprint, fixtureFile, readCase, skillFolderOf } from './fingerprint.mjs';
+import { alive, takeHold } from './hold.mjs';
 import { readJson, readJsonOrNull, writeJson } from './json-file.mjs';
 import { LAUNCH_FILE, launchAuto, launchDetached, LOG_FILE, readLog } from './launch.mjs';
 import { logFolder } from './log-folder.mjs';
@@ -1016,7 +1018,7 @@ function startBatch(target, body) {
   const ref = body.ref === undefined || body.ref === '' ? 'main' : body.ref;
   if (typeof ref !== 'string' || !REF_NAME.test(ref)) throw refused(400, `"ref" names a branch or tag of origin, not ${JSON.stringify(body.ref)}`);
   readyToStart(target, 'auto');
-  const release = holdTarget(target, BOARD_AGAIN);
+  const { release } = holdTarget(target, BOARD_AGAIN);
   try {
     const commit = fetchRef(ref);
     const worktree = queueWorktree(target, commit);
@@ -1032,33 +1034,56 @@ function startBatch(target, body) {
   }
 }
 
+// How long the board waits for the queue it started to hold UAT_TARGET, in
+// milliseconds counted by its checks, one every HANDOVER_POLL, so that a
+// fixed clock does not make the wait endless.
+const HANDOVER_WAIT = 60_000;
+const HANDOVER_POLL = 50;
+
 // Starts the UAT queue with no cut-off, as a detached process of this
 // checkout's run.mjs whose output goes to queue.log in `target`, once nothing
 // is under way and no unreviewed run exists. The board holds `target` for it
-// until the queue holds it itself.
-function startQueue(target) {
+// and hands the queue its hold, and answers that the queue started once the
+// queue holds `target` itself. When the queue ends before that, or does not
+// take the hold over in time, the board lets its own hold go and says so.
+async function startQueue(target) {
   readyToStart(target, 'queue');
-  // Held by the board from the checks to the queue's start, then handed to the queue.
-  const release = holdTarget(target, BOARD_AGAIN);
+  const hold = holdTarget(target, BOARD_AGAIN);
+  const log = join(target, QUEUE_LOG);
   let child;
   try {
     refuseUnreviewed(target, fetchMain());
     // One left from before would stop this queue as soon as it holds UAT_TARGET.
     rmSync(join(target, STOP_FILE), { force: true });
-    const out = openSync(join(target, QUEUE_LOG), 'a');
+    const out = openSync(log, 'a');
     try {
-      child = spawn(process.execPath, [fileURLToPath(import.meta.url), 'queue'], { cwd: kitRoot, detached: true, stdio: ['ignore', out, out], windowsHide: true });
+      const env = { ...process.env, [HANDED_HOLD]: JSON.stringify(hold.record) };
+      child = spawn(process.execPath, [fileURLToPath(import.meta.url), 'queue'], { cwd: kitRoot, env, detached: true, stdio: ['ignore', out, out], windowsHide: true });
     } finally {
       closeSync(out);
     }
   } catch (error) {
-    release();
+    hold.release();
     throw error;
   }
   child.unref();
-  const startedAt = new Date(now()).toISOString();
-  writeJson(join(target, QUEUE_FILE), { pid: child.pid, startedAt });
-  return { status: 'started', pid: child.pid, startedAt, log: join(target, QUEUE_LOG) };
+  let ended = false;
+  child.once('exit', () => (ended = true));
+  child.once('error', () => (ended = true));
+  for (let waited = 0; hold.holds() && !ended && waited < HANDOVER_WAIT; waited += HANDOVER_POLL) await sleep(HANDOVER_POLL);
+  // Let go only while the hold is still the board's: once the queue took it
+  // over, the queue started, however soon it ended.
+  if (hold.holds() && hold.release()) {
+    if (ended) throw new Refused(`the queue ended before it held UAT_TARGET, so it did not start: its log, ${log}, says why`);
+    try {
+      process.kill(child.pid);
+    } catch {
+      // Ended meanwhile.
+    }
+    throw new Refused(`the queue did not hold UAT_TARGET within ${HANDOVER_WAIT / 1000} seconds, so the board stopped it: its log, ${log}, says why`);
+  }
+  const held = readJsonOrNull(join(target, QUEUE_FILE));
+  return { status: 'started', pid: child.pid, startedAt: held?.pid === child.pid ? held.startedAt : hold.record.startedAt, log };
 }
 
 // Asks the queue under way in `target` to stop after the current case, with
@@ -1304,19 +1329,6 @@ function ledgerAt(commit) {
   return text === null ? {} : JSON.parse(text);
 }
 
-
-// Whether the process `pid` is alive. Signal 0 only tests it, and EPERM
-// means it is alive under another user.
-function alive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error.code === 'EPERM';
-  }
-}
-
 // Each launched run among the run folders in `target` whose process is alive,
 // with its launch record: an unattended run the queue started that is under
 // way. A run whose process died, as a crash leaves it, is not under way, so it
@@ -1334,22 +1346,33 @@ function launchedRunsAlive(target) {
 // Holds `target` for this queue, from its first git command to its last run,
 // so that a second queue never starts between two runs or before the first:
 // queue.json there names the queue's process, and counts only while it is
-// alive. A hold that already names this process is its own: the board writes
-// one for the queue it starts, so that no run starts before the queue holds
-// UAT_TARGET itself. The board holds it too, while it starts a run. `again`
-// says what to do once the holder ends. Returns the function that lets it go.
-function holdTarget(target, again = 'run queue again once it ends') {
-  const file = join(target, QUEUE_FILE);
-  const held = queueHold(target);
-  if (held) throw new Refused(`another UAT queue is under way in ${target} (process ${held.pid}, started at ${held.startedAt}): ${again}`);
-  rmSync(file, { force: true });
+// alive (hold.mjs). The board holds it too, while it starts a run, and hands
+// its hold to the queue it starts, as `handed`, which the queue takes over
+// while it still names the board, so that no run starts before the queue
+// holds UAT_TARGET itself. `again` says what to do once the holder ends.
+// Returns the hold: its `record`, `holds()` and `release()`.
+function holdTarget(target, again = 'run queue again once it ends', handed = null) {
+  const hold = takeHold(join(target, QUEUE_FILE), { startedAt: new Date(now()).toISOString(), handed });
+  if (hold.held) return hold;
+  if (hold.holder) throw new Refused(`another UAT queue is under way in ${target} (process ${hold.holder.pid}, started at ${hold.holder.startedAt}): ${again}`);
+  throw new Refused(`another UAT queue started in ${target} at the same moment: ${again}`);
+}
+
+// The environment variable that hands the board's hold to the queue it
+// starts: the hold's record, as JSON.
+const HANDED_HOLD = 'UAT_HANDED_HOLD';
+
+// The hold the board handed to this queue when it started it, or null. It is
+// taken out of the environment, so that no run the queue starts inherits it.
+function handedHold() {
+  const text = process.env[HANDED_HOLD];
+  delete process.env[HANDED_HOLD];
   try {
-    writeJson(file, { pid: process.pid, startedAt: new Date(now()).toISOString() }, { exclusive: true });
-  } catch (error) {
-    if (error.code !== 'EEXIST') throw error;
-    throw new Refused(`another UAT queue started in ${target} at the same moment: ${again}`);
+    const { pid, startedAt } = JSON.parse(text);
+    return Number.isInteger(pid) && typeof startedAt === 'string' ? { pid, startedAt } : null;
+  } catch {
+    return null;
   }
-  return () => rmSync(file, { force: true });
 }
 
 // What a refusal tells the person who started a run from the board.
@@ -1677,11 +1700,11 @@ async function queue(options) {
   if (underWay) {
     throw new Refused(`another unattended run is under way in ${underWay.folder}, started by the ${underWay.by} at ${underWay.ref} (process ${underWay.pid}): two UAT drivers never share the worktree or the quota, so run queue again once it ends`);
   }
-  // The hold the board wrote for this queue, if it started it: since then the
+  // The hold the board handed to this queue, if it started it: since then the
   // board has offered to stop it.
-  const handed = readJsonOrNull(join(target, QUEUE_FILE));
-  const offeredSince = handed?.pid === process.pid ? Date.parse(handed.startedAt) : NaN;
-  const release = holdTarget(target);
+  const handed = handedHold();
+  const offeredSince = handed === null ? NaN : Date.parse(handed.startedAt);
+  const { release } = holdTarget(target, undefined, handed);
   // A stop request is for the queue under way, so one left from before stops
   // no new queue, and one that was honoured goes with the queue. One made
   // while the board offered to stop this queue is for it.
