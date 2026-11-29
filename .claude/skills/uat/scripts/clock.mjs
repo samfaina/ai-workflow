@@ -1,6 +1,8 @@
 // When an unattended run stops starting cases: the UAT queue's cut-off and its
 // stop request, which `run.mjs queue` and the `auto` runs it starts both read
-// before each case. The clock can be injected for tests.
+// before each case. It also gives the time it is: every UAT script and the
+// tests' fake `claude` read it through now(), and none reads the system's
+// clock itself, so that a test can inject the clock (#259).
 
 import { existsSync, readFileSync } from 'node:fs';
 
@@ -8,7 +10,8 @@ import { Refused } from './refused.mjs';
 
 // The time it is, in epoch milliseconds: the system's clock, or with
 // UAT_CLOCK, which only tests set, the time the file it names holds, read anew
-// each time so that a test can move it while a run goes on.
+// each time so that a test can move it while a run goes on. The processes a
+// run starts inherit UAT_CLOCK, so they all read the same file.
 export function now() {
   const file = process.env.UAT_CLOCK;
   if (!file) return Date.now();

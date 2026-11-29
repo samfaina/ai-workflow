@@ -49,7 +49,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
 import { asJson, claude, claudeCommand, judgement, section, tail } from './claude.mjs';
-import { STOP_REASONS, stopReason } from './clock.mjs';
+import { now, STOP_REASONS, stopReason } from './clock.mjs';
 import { readCase } from './fingerprint.mjs';
 import { githubRepo } from './github-repo.mjs';
 import { Refused } from './refused.mjs';
@@ -214,7 +214,7 @@ const QUOTA_FILE = 'quota.json';
 export const PAUSE_FILE = 'pause.json';
 // The reasons of a pause that stopped the run, as against the five-hour wait.
 export const QUOTA_STOPS = ['weekly', 'rate-limit'];
-const recordPause = (runDir, pause) => writeJson(join(runDir, PAUSE_FILE), { ...pause, at: new Date().toISOString() });
+const recordPause = (runDir, pause) => writeJson(join(runDir, PAUSE_FILE), { ...pause, at: new Date(now()).toISOString() });
 const clearPause = (runDir) => rmSync(join(runDir, PAUSE_FILE), { force: true });
 // The text of a turn the plan's limit refused, when no rejected reading says so.
 const RATE_LIMITED = /rate.?limit|usage limit|hit your limit/i;
@@ -230,12 +230,12 @@ function readQuota(events, previous) {
     const info = event.rate_limit_info ?? {};
     if (info.status === 'rejected') rejected = true;
     if (info.unifiedWindows === null || typeof info.unifiedWindows !== 'object') continue;
-    const now = Date.now();
-    const next = { ...reading, at: new Date(now).toISOString() };
+    const at = now();
+    const next = { ...reading, at: new Date(at).toISOString() };
     for (const [name, length] of Object.entries(WINDOW_LENGTH_MS)) {
       const { utilization, resetsAt } = info.unifiedWindows[name] ?? {};
       if (typeof utilization !== 'number') continue;
-      const resets = typeof resetsAt === 'number' ? resetsAt * 1000 : now + length;
+      const resets = typeof resetsAt === 'number' ? resetsAt * 1000 : at + length;
       next[name] = { utilization, resetsAt: new Date(resets).toISOString() };
     }
     reading = next;
@@ -262,7 +262,7 @@ function latestReading(runDir) {
 // time has passed has reset, and so is not.
 function overThreshold(quota, name) {
   const window = quota.reading?.[name];
-  if (!window || Date.parse(window.resetsAt) <= Date.now()) return false;
+  if (!window || Date.parse(window.resetsAt) <= now()) return false;
   return window.utilization * 100 > quota.thresholds[name];
 }
 
@@ -272,7 +272,7 @@ function overThreshold(quota, name) {
 const sleepCell = new Int32Array(new SharedArrayBuffer(4));
 function sleepUntil(time, stopAt) {
   const chunk = stopAt ? 1_000 : 60_000;
-  for (let left = time - Date.now(); left > 0 && !(stopAt && stopReason(stopAt)); left = time - Date.now()) Atomics.wait(sleepCell, 0, 0, Math.min(left, chunk));
+  for (let left = time - now(); left > 0 && !(stopAt && stopReason(stopAt)); left = time - now()) Atomics.wait(sleepCell, 0, 0, Math.min(left, chunk));
 }
 
 // Paces the run before `what` (the next case or turn): the weekly window over
@@ -774,7 +774,7 @@ function runStep(run, uatCase, brief) {
       if (Number.isInteger(item.entry)) step.used.add(item.entry);
       if (item.entry === null) runMjs('drift', runDir, '--when', item.question, '--intent', item.answer, '--reason', item.reason);
     }
-    appendFileSync(step.repliesLog, `${JSON.stringify({ at: new Date().toISOString(), turn: step.turnsRun + 1, message: reply.message, questions: reply.questions })}\n`);
+    appendFileSync(step.repliesLog, `${JSON.stringify({ at: new Date(now()).toISOString(), turn: step.turnsRun + 1, message: reply.message, questions: reply.questions })}\n`);
     ({ sessionId, text, stopped } = sessionTurn(step, reply.message, sessionId));
     const turn = step.turnsSent;
     if (sentTurn && (uatCase.turns[turn - 1].assertions ?? []).length > 0) runMjs('check', runDir, '--turn', String(turn));

@@ -37,6 +37,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { asJson, judgement, section } from './claude.mjs';
+import { now } from './clock.mjs';
 import { Refused } from './refused.mjs';
 
 const scriptsDir = dirname(fileURLToPath(import.meta.url));
@@ -156,7 +157,7 @@ function answer(options, event) {
   const asks = join(runDir, 'steps', caseId, ASKS_FILE);
   const input = event.tool_input ?? {};
   const questions = Array.isArray(input.questions) ? input.questions : [];
-  const log = (entry) => appendFileSync(asks, `${JSON.stringify({ at: new Date().toISOString(), tool_use_id: event.tool_use_id, questions: questions.map((q) => q.question), ...entry })}\n`);
+  const log = (entry) => appendFileSync(asks, `${JSON.stringify({ at: new Date(now()).toISOString(), tool_use_id: event.tool_use_id, questions: questions.map((q) => q.question), ...entry })}\n`);
 
   const step = { id: caseId, workdir: event.cwd ?? process.cwd(), judgeModel: options['judge-model'] };
   const entries = (uatCase.answers ?? []).length;
@@ -195,7 +196,7 @@ function answer(options, event) {
 
 const options = parseArgs(process.argv.slice(2));
 if (options.live) {
-  writeFileSync(options.live, `${new Date().toISOString()}\n`);
+  writeFileSync(options.live, `${new Date(now()).toISOString()}\n`);
 } else {
   const event = JSON.parse(readFileSync(0, 'utf8'));
   process.stdout.write(`${JSON.stringify(answer(options, event))}\n`);

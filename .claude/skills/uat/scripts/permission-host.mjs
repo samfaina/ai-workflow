@@ -23,6 +23,7 @@ import { appendFileSync, existsSync, realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 
+import { now } from './clock.mjs';
 import { githubRepo } from './github-repo.mjs';
 import { callsOf } from './shell-commands.mjs';
 
@@ -263,7 +264,7 @@ function detailOf(toolName, input) {
 function approve(args) {
   const { tool_name: toolName, input } = args ?? {};
   const decision = decide(toolName, input);
-  const entry = { at: new Date().toISOString(), tool: toolName, ...detailOf(toolName, input), decision: decision.behavior };
+  const entry = { at: new Date(now()).toISOString(), tool: toolName, ...detailOf(toolName, input), decision: decision.behavior };
   appendFileSync(log, `${JSON.stringify(decision.behavior === 'deny' ? { ...entry, reason: decision.message } : entry)}\n`);
   return decision;
 }

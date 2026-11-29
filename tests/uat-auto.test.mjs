@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 import { repoRoot } from './fixtures.mjs';
-import { caseFile, fakeClaude, git, makeRun, runScript } from './uat-fixtures.mjs';
+import { caseFile, fakeClaude, FIXED_TIME, fixedTimePlus, git, makeRun, runScript, timesIn } from './uat-fixtures.mjs';
 
 function auto(run, fake, ...args) {
   const result = spawnSync(process.execPath, [runScript, 'auto', '--run', run.runDir, ...args], { encoding: 'utf8', env: fake.env });
@@ -901,7 +901,9 @@ test('a five-hour reading over its threshold makes auto wait until the window re
 });
 
 test('a weekly reading over its threshold makes auto stop and exit before the next case, and the run resumes from where it stopped', (t) => {
-  const run = makeRun(t, [caseFile('a', { order: 1 }), caseFile('b', { order: 2 })]);
+  // On a fixed clock, so that no time in what auto prints holds the digits of
+  // a figure, and the pause it records holds the times the test chose.
+  const run = makeRun(t, [caseFile('a', { order: 1 }), caseFile('b', { order: 2 })], { at: FIXED_TIME });
   const fake = fakeClaude(run, {
     turns: [{ rateLimit: { five_hour: { utilization: 0.2, resetsIn: 3600 }, seven_day: { utilization: 0.85, resetsIn: 86400 } }, text: 'Done.' }, { text: 'Done.' }],
     judgements: [{ grade: pass() }, { grade: pass() }],
@@ -912,6 +914,7 @@ test('a weekly reading over its threshold makes auto stop and exit before the ne
   assert.equal(stopped.output.status, 'refused');
   assert.match(stopped.output.message, /weekly window[\s\S]*--max-weekly[\s\S]*before case b[\s\S]*auto --run/);
   assert.doesNotMatch(stopped.report, /0\.85|85 ?%|85 percent/, 'no quota figure in what auto prints');
+  assert.deepEqual(JSON.parse(readText(join(run.runDir, 'pause.json'))), { reason: 'weekly', resetsAt: fixedTimePlus(86400), what: 'before case b', at: FIXED_TIME.toISOString() });
   assert.deepEqual(fake.sessions().map((call) => call.prompt), ['/a']);
   assert.deepEqual(Object.keys(run.state().results), ['a']);
 
@@ -988,7 +991,9 @@ function filesUnder(dir) {
 }
 
 test('each case\'s readings, before and after, are written in its step folder and nowhere else: not the summary, the review, the ledger, a judgement call or what auto prints', (t) => {
-  const run = makeRun(t, [caseFile('a', { order: 1, assertions: [{ judge: 'It wrote a note' }] }), caseFile('b', { order: 2 })]);
+  // On a fixed clock, so that every time the files scanned below hold is one
+  // the test chose, which holds no figure's digits.
+  const run = makeRun(t, [caseFile('a', { order: 1, assertions: [{ judge: 'It wrote a note' }] }), caseFile('b', { order: 2 })], { at: FIXED_TIME });
   const grades = { verdict: 'Pass', line: 'It wrote the note.', judge: [{ criterion: 'It wrote a note', result: 'pass', evidence: 'the note is there' }], findings: [] };
   const fake = fakeClaude(run, {
     turns: [{ rateLimit: { five_hour: { utilization: 0.8125, resetsIn: 3600 }, seven_day: { utilization: 0.6789, resetsIn: 86400 } }, text: 'Done.' }, { text: 'Done.' }],
@@ -1004,6 +1009,7 @@ test('each case\'s readings, before and after, are written in its step folder an
   assert.equal(a.after.five_hour.utilization, 0.8125);
   assert.equal(a.after.seven_day.utilization, 0.6789);
   assert.equal(a.after.five_hour.resetsAt, new Date(resetsAtMs(readingOf(run, 'a', 1).five_hour)).toISOString());
+  assert.deepEqual([a.after.at, a.after.five_hour.resetsAt, a.after.seven_day.resetsAt], [FIXED_TIME.toISOString(), fixedTimePlus(3600), fixedTimePlus(86400)]);
   assert.deepEqual(quotaOf('b').before, a.after, 'b starts from the reading a left');
   assert.deepEqual(quotaOf('b').after, a.after, 'b\'s session printed no reading');
 
@@ -1022,6 +1028,25 @@ test('each case\'s readings, before and after, are written in its step folder an
   assert.ok(holding.includes(join(run.runDir, 'steps', 'a', 'quota.json')));
   for (const call of fake.calls()) assert.doesNotMatch(call.prompt, figures);
   assert.doesNotMatch(result.report, figures);
+
+  // Every time those files hold is the fixed clock's, or a reset it and the
+  // reading give: the run's state, the ledger, the liveness marker, the steps
+  // and the session logs all read the time from that clock, as the fake does.
+  const fixed = FIXED_TIME.getTime();
+  const chosen = new Set([fixed, Date.parse(fixedTimePlus(3600)), Date.parse(fixedTimePlus(86400))]);
+  const times = filesUnder(run.root)
+    .filter((file) => !file.startsWith(scripted))
+    .flatMap((file) => timesIn(readFileSync(file, 'latin1')).map((time) => ({ file, time })));
+  assert.ok(times.length > 0, 'the files hold times');
+  assert.deepEqual(times.filter(({ time }) => !chosen.has(Date.parse(time))), [], 'no time the test did not choose');
+  assert.equal(run.state().createdAt, FIXED_TIME.toISOString());
+  assert.deepEqual(Object.values(run.ledger()).map((entry) => entry.date), [FIXED_TIME.toISOString(), FIXED_TIME.toISOString()]);
+  assert.equal(readText(join(run.runDir, 'liveness', 'hooks-ran')).trim(), FIXED_TIME.toISOString());
+  for (const id of ['a', 'b']) assert.equal(JSON.parse(readText(join(run.runDir, 'steps', id, 'step.json'))).startedAt, FIXED_TIME.toISOString(), id);
+  const sessionLogs = filesUnder(join(run.root, 'config', 'projects')).filter((file) => file.endsWith('.jsonl'));
+  assert.equal(sessionLogs.length, 2, 'a session log per case');
+  for (const file of sessionLogs) for (const entry of readLines(file)) assert.equal(entry.timestamp, FIXED_TIME.toISOString(), file);
+  assert.deepEqual(fake.calls().map((call) => call.at), fake.calls().map(() => fixed), 'the fake reads the same clock');
 });
 
 test('a run stopped by a failed session resumes with auto, which restarts that step from its restore point', (t) => {

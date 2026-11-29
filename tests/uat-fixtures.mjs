@@ -3,7 +3,7 @@
 // file itself. No real session log is ever committed.
 
 import { spawn, spawnSync } from 'node:child_process';
-import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 
@@ -143,14 +143,42 @@ export const jsonLinesOf = (file) =>
         .map((line) => JSON.parse(line))
     : [];
 
-// Puts a fake `claude` that replays `script` first on PATH, in `root`.
-export function fakeClaude({ root }, script) {
+// The time a test on a fixed clock sets it to: on a whole second, so that
+// the fake claude's resetsAt, which it rounds up to its second, is exact.
+export const FIXED_TIME = new Date('2026-03-04T05:06:07.000Z');
+
+// The ISO time `seconds` after FIXED_TIME.
+export const fixedTimePlus = (seconds) => new Date(FIXED_TIME.getTime() + seconds * 1000).toISOString();
+
+// Each ISO time `text` holds, as the UAT scripts and the fake claude write them.
+export const timesIn = (text) => text.match(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)/g) ?? [];
+
+// The clock a test injects through UAT_CLOCK: a file in `root` holding the
+// time it is, `at` when given, which `set` moves. `env` is `base` with
+// UAT_CLOCK naming the file, which the processes a run starts inherit, so that
+// all of them read it. A move replaces the file whole, so that a process that
+// reads it meanwhile never sees it empty.
+export function injectedClock({ root }, base, at) {
+  const file = join(root, 'clock');
+  const set = (date) => {
+    writeFileSync(`${file}.next`, date.toISOString());
+    renameSync(`${file}.next`, file);
+  };
+  if (at !== undefined) set(at);
+  return { file, env: { ...base, UAT_CLOCK: file }, set };
+}
+
+// Puts a fake `claude` that replays `script` first on PATH, in `root`. Given
+// the `clock` of a run on a fixed clock, its environment reads that clock, so
+// that the run, the fake and all they start see only the times the test chose.
+export function fakeClaude({ root, clock }, script) {
   const dir = join(root, 'fake');
   const bin = join(dir, 'bin');
   const scriptFile = join(dir, 'script.json');
   writeShim(bin, 'claude', fakeClaudeScript);
   writeFileSync(scriptFile, JSON.stringify(script));
   const env = { ...process.env, CLAUDE_CONFIG_DIR: join(root, 'config'), FAKE_CLAUDE: scriptFile };
+  if (clock) env.UAT_CLOCK = clock.file;
   // No real key or token reaches a test: one that needs them sets its own.
   for (const key of ['ANTHROPIC_API_KEY', 'GH_TOKEN', 'GITHUB_TOKEN', 'UAT_GH_TOKEN']) delete env[key];
   // Quota thresholds no scripted reading reaches, unless a test sets its own.
@@ -268,7 +296,9 @@ export function makeSource(root) {
   return { source, startCommit, branchCommit };
 }
 
-export function makeRun(t, cases, { allCases = false, script = runScript, fixtures = {} } = {}) {
+// With `at`, the run is on a fixed clock that reads `at` until the test
+// moves it, from its init on: `clock` is that clock, and null without `at`.
+export function makeRun(t, cases, { allCases = false, script = runScript, fixtures = {}, at } = {}) {
   const root = tempDir(t);
   const { source, startCommit, branchCommit } = makeSource(root);
 
@@ -284,7 +314,9 @@ export function makeRun(t, cases, { allCases = false, script = runScript, fixtur
   for (const [path, text] of Object.entries(fixtures)) writeFixture(path, text);
 
   const runDir = join(root, 'run');
-  const env = { ...process.env, CLAUDE_CONFIG_DIR: join(root, 'config') };
+  const base = { ...process.env, CLAUDE_CONFIG_DIR: join(root, 'config') };
+  const clock = at === undefined ? null : injectedClock({ root }, base, at);
+  const env = clock ? clock.env : base;
   const runCli = (...args) => {
     const result = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', env });
     let output = null;
@@ -309,6 +341,7 @@ export function makeRun(t, cases, { allCases = false, script = runScript, fixtur
     runDir,
     source,
     casesDir,
+    clock,
     init: init.output,
     startCommit,
     branchCommit,

@@ -82,6 +82,8 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 
+import { now } from '../.claude/skills/uat/scripts/clock.mjs';
+
 const VALUED = new Set(['--plugin-dir', '--settings', '--mcp-config', '--permission-prompts', '--permission-prompt-tool', '--output-format', '--resume', '--model', '--tools']);
 const BARE = new Set(['-p', '--verbose', '--no-session-persistence']);
 
@@ -121,7 +123,7 @@ const cwd = process.cwd();
 // The environment variables a test may ask about: the probe the shell lines
 // set, and what reaches GitHub and git's credentials.
 const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => /^(UAT_|GH_|GITHUB_|GIT_|GCM_)/i.test(key)));
-appendFileSync(join(dirname(scriptFile), 'calls.jsonl'), `${JSON.stringify({ at: Date.now(), args: process.argv.slice(2), cwd, prompt, env })}\n`);
+appendFileSync(join(dirname(scriptFile), 'calls.jsonl'), `${JSON.stringify({ at: now(), args: process.argv.slice(2), cwd, prompt, env })}\n`);
 const emit = (event) => process.stdout.write(`${JSON.stringify(event)}\n`);
 
 if (options['--output-format'] === 'json') {
@@ -145,7 +147,7 @@ const logFile = join(logDir, `${sessionId}.jsonl`);
 if (options['--resume'] && !existsSync(logFile)) fail(`no conversation found with session id ${sessionId}`);
 mkdirSync(logDir, { recursive: true });
 const record = (type, message, extra = {}) => {
-  const entry = { type, timestamp: new Date().toISOString(), isSidechain: false, uuid: randomUUID(), sessionId, message, ...extra };
+  const entry = { type, timestamp: new Date(now()).toISOString(), isSidechain: false, uuid: randomUUID(), sessionId, message, ...extra };
   appendFileSync(logFile, `${JSON.stringify(entry)}\n`);
   emit({ type, message, session_id: sessionId });
 };
@@ -184,7 +186,7 @@ const turn = takeNext('turns');
 if (turn.rateLimit) {
   const { status = 'allowed', ...windows } = turn.rateLimit;
   const unifiedWindows = Object.fromEntries(
-    Object.entries(windows).map(([name, { utilization, resetsIn }]) => [name, { utilization, resetsAt: Math.ceil(Date.now() / 1000) + resetsIn }]),
+    Object.entries(windows).map(([name, { utilization, resetsIn }]) => [name, { utilization, resetsAt: Math.ceil(now() / 1000) + resetsIn }]),
   );
   emit({ type: 'rate_limit_event', rate_limit_info: { status, unifiedWindows }, uuid: randomUUID(), session_id: sessionId });
 }
