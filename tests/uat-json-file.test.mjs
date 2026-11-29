@@ -5,7 +5,7 @@
 // empty or half written (#258).
 
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { linkSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import test from 'node:test';
 
@@ -26,6 +26,16 @@ test('the exclusive create of a record that is already there throws EEXIST, leav
   const dir = tempDir(t);
   const file = join(dir, 'queue.json');
   writeFileSync(file, '{"pid": 1}\n');
+  assert.throws(() => writeJson(file, { pid: 2 }, { exclusive: true }), { code: 'EEXIST' });
+  assert.equal(readFileSync(file, 'utf8'), '{"pid": 1}\n');
+  assert.deepEqual(readdirSync(dir), ['queue.json']);
+});
+
+test('a draft an earlier write left behind, still a link to the record, is never written through', (t) => {
+  const dir = tempDir(t);
+  const file = join(dir, 'queue.json');
+  writeFileSync(file, '{"pid": 1}\n');
+  linkSync(file, `${file}.${process.pid}.draft`);
   assert.throws(() => writeJson(file, { pid: 2 }, { exclusive: true }), { code: 'EEXIST' });
   assert.equal(readFileSync(file, 'utf8'), '{"pid": 1}\n');
   assert.deepEqual(readdirSync(dir), ['queue.json']);
@@ -63,15 +73,22 @@ const checked = readdirSync(scriptsDir)
 // A definition of one of the module's helpers, a writeFileSync with
 // JSON.stringify in the same call, or a JSON.parse of a file read in place,
 // which is readJson written out again. A parse of stdin, readFileSync(0),
-// reads no record.
+// reads no record. It is matched against a script's whole text, so a call
+// spread over several lines is found too.
 const OWN_COPY =
-  /\b(?:function\s+|(?:const|let|var)\s+)(?:writeJson|readJson|readJsonOrNull)\b|\bwriteFileSync\s*\([^;]*\bJSON\.stringify\b|\bJSON\.parse\s*\(\s*readFileSync\s*\((?!\s*0\s*[,)])/;
+  /\b(?:function\s+|(?:const|let|var)\s+)(?:writeJson|readJson|readJsonOrNull)\b|\bwriteFileSync\s*\([^;]*\bJSON\.stringify\b|\bJSON\.parse\s*\(\s*readFileSync\s*\((?!\s*0\s*[,)])/g;
 
-// Each line of `file` that keeps a copy of the helpers, as `path:line: text`.
+// Each line of `text` that a copy of the helpers starts on, once, as its
+// number and text.
+const copiesInText = (text) => {
+  const lines = text.split(/\r?\n/);
+  const starts = new Set([...text.matchAll(OWN_COPY)].map((found) => text.slice(0, found.index).split('\n').length));
+  return [...starts].map((line) => ({ line, text: lines[line - 1].trim() }));
+};
+
+// Each copy of the helpers in `file`, as `path:line: text`.
 const copiesIn = (file) =>
-  readFileSync(file, 'utf8')
-    .split(/\r?\n/)
-    .flatMap((text, index) => (OWN_COPY.test(text) ? [`${relative(repoRoot, file).replaceAll('\\', '/')}:${index + 1}: ${text.trim()}`] : []));
+  copiesInText(readFileSync(file, 'utf8')).map(({ line, text }) => `${relative(repoRoot, file).replaceAll('\\', '/')}:${line}: ${text}`);
 
 test('outside json-file.mjs, no UAT script defines writeJson, readJson or readJsonOrNull, writes JSON with writeFileSync, or parses a file it reads in place', () => {
   assert.ok(checked.length > 5, 'the scripts are found');
@@ -87,7 +104,7 @@ test('the check finds a copy of the helpers, a writeFileSync of JSON and a parse
     "  return JSON.parse(readFileSync(file, 'utf8'));",
     "existsSync(file) ? JSON.parse(readFileSync(join(stepDir, 'watch.json'), 'utf8')).shown : []",
   ])
-    assert.match(line, OWN_COPY, line);
+    assert.equal(copiesInText(line).length, 1, line);
   for (const line of [
     'appendFileSync(log, `${JSON.stringify(entry)}\\n`);',
     "writeFileSync(file, `${body.join('\\n')}\\n`);",
@@ -99,5 +116,11 @@ test('the check finds a copy of the helpers, a writeFileSync of JSON and a parse
     "const event = JSON.parse(readFileSync(0, 'utf8'));",
     'const value = JSON.parse(text.slice(start, end + 1));',
   ])
-    assert.doesNotMatch(line, OWN_COPY, line);
+    assert.deepEqual(copiesInText(line), [], line);
+});
+
+test('the check finds a writeFileSync of JSON spread over several lines, on the line the call starts', () => {
+  const script = "const a = 1;\nwriteFileSync(\n  file,\n  JSON.stringify(value),\n);\nwriteFileSync(file, text);\n";
+  assert.deepEqual(copiesInText(script), [{ line: 2, text: 'writeFileSync(' }]);
+  assert.deepEqual(copiesInText('writeFileSync(file, text);\nappendFileSync(log, JSON.stringify(entry));\n'), []);
 });

@@ -23,25 +23,33 @@ export function readJsonOrNull(file) {
 // which then takes `file`'s name. The draft's name ends in .draft, so a
 // listing of a folder's .json files never takes it for a record. With
 // `exclusive`, it is refused with EEXIST when `file` is already there, and
-// `file` is left as it was. No draft is left behind either way.
+// `file` is left as it was. The draft is removed whether the write succeeds
+// or fails. A failure to remove it never turns a written record into an
+// error, and a draft left behind that way is removed before the next write
+// from this process, since after an exclusive create it is a link to `file`,
+// and writing through it would write `file` in place.
 export function writeJson(file, value, { exclusive = false } = {}) {
   const draft = `${file}.${process.pid}.draft`;
-  writeFileSync(draft, `${JSON.stringify(value, null, 2)}\n`);
   try {
+    retried(() => rmSync(draft, { force: true }));
+    writeFileSync(draft, `${JSON.stringify(value, null, 2)}\n`);
     if (exclusive) linkSync(draft, file);
-    else replaceFile(draft, file);
+    else retried(() => renameSync(draft, file));
   } finally {
-    rmSync(draft, { force: true });
+    try {
+      retried(() => rmSync(draft, { force: true }));
+    } catch {
+      // Left for the next write to remove: its name ends in .draft.
+    }
   }
 }
 
-// Renames `from` over `to`. On Windows the rename is refused for a moment
-// while another process has `to` open, so it is tried again.
-function replaceFile(from, to) {
+// Runs `action`, a rename or a removal. On Windows one is refused for a moment
+// while another process has the file open, so it is tried again.
+function retried(action) {
   for (let attempt = 1; ; attempt += 1) {
     try {
-      renameSync(from, to);
-      return;
+      return action();
     } catch (error) {
       if (process.platform !== 'win32' || !['EPERM', 'EACCES', 'EBUSY'].includes(error.code) || attempt === 50) throw error;
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
