@@ -18,6 +18,9 @@ jobs:
         os: [ubuntu-latest, windows-latest]
         node: [18, 22]
     runs-on: ${{ matrix.os }}
+    # A hung test otherwise holds the runner for GitHub's six-hour default.
+    # Healthy runs take about 2 minutes on ubuntu and 10 on windows.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
