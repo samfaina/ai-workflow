@@ -66,6 +66,7 @@
 
 import { spawn, spawnSync } from 'node:child_process';
 import { closeSync, cpSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -952,6 +953,7 @@ async function board(options) {
       ...(error === undefined ? {} : { issuesError: error }),
       runs: target ? runsUnderWay(target) : [],
       reported: reportedRuns(target),
+      closed: closedRuns(target),
       queue: target ? queueUnderWay(target) : null,
       queueLog: target !== null && existsSync(join(target, QUEUE_LOG)),
     };
@@ -963,7 +965,7 @@ async function board(options) {
     'POST /api/stop': () => requestStop(target),
     'GET /api/log': (query) => runLog(target, query),
     'GET /api/review': () => reviewUnreviewed(target),
-    'POST /api/close': (body) => closeStep(() => closingNight(target, cachedIssues()), body),
+    'POST /api/close': (body) => closeStep({ night: () => closingNight(target, cachedIssues()), closedRun: (name) => closedRun(target, name) }, body),
   };
   print({ status: 'listening', url: await serveBoard({ port: Number(port), endpoints }) });
 }
@@ -1463,17 +1465,74 @@ function reviewRun(folder) {
   return { run, folder, createdAt: state.createdAt, by: launched?.by ?? null, ref, cases };
 }
 
+// The finished run in `folder` as closing reads it (closing.mjs): its
+// verdicts, the cases it recorded a result for, its summary with the paths of
+// this machine taken out, since it leaves the machine in its batch's issue,
+// its ref, what closing recorded in it and whether it was cleaned.
+function closingRun(folder, target) {
+  const state = readJson(paths(folder).state);
+  const { steps, store, points, summary } = paths(folder);
+  return {
+    run: basename(folder),
+    folder,
+    createdAt: state.createdAt,
+    cases: state.cases,
+    verdicts: Object.fromEntries(state.cases.map((id) => [id, state.results[id]?.verdict ?? SKIPPED])),
+    recorded: state.cases.filter((id) => state.results[id] && state.results[id].verdict !== SKIPPED),
+    summary: withoutPaths(readFileSync(summary, 'utf8'), target),
+    ref: readJsonOrNull(join(folder, LAUNCH_FILE))?.ref ?? null,
+    casesDir: state.casesDir,
+    closing: readJsonOrNull(join(folder, CLOSING_FILE)),
+    cleaned: ![steps, store, points].some((each) => existsSync(each)),
+  };
+}
+
+// `text` with each path of this machine a grader may have written in it, the
+// run folders under `target`, the clone and the home folder, put as
+// `<UAT_TARGET>`, `<UAT_SOURCE>` and `~`, with either slash, and on Windows in
+// any case.
+function withoutPaths(text, target) {
+  const named = [[target, '<UAT_TARGET>'], [process.env.UAT_SOURCE && resolve(process.env.UAT_SOURCE), '<UAT_SOURCE>'], [homedir(), '~']];
+  let result = text;
+  for (const [path, name] of named.filter(([path]) => path)) {
+    for (const form of new Set([path, path.replaceAll('\\', '/')])) {
+      result = result.replace(new RegExp(escapeRegExp(form), process.platform === 'win32' ? 'gi' : 'g'), name);
+    }
+  }
+  return result;
+}
+
+// The run named `name` among the run folders in `target`, once its report has
+// run, as closing reads it, with the queue's worktree and its run.mjs, or null:
+// what clean takes, whether its review merged or not.
+function closedRun(target, name) {
+  const folder = target ? runFolders(target).find((each) => basename(each) === name) : undefined;
+  if (folder === undefined || !existsSync(paths(folder).summary) || readJsonOrNull(paths(folder).state) === null) return null;
+  const worktree = join(target, WORKTREE);
+  return { run: closingRun(folder, target), worktree, script: worktreeScript(worktree) };
+}
+
+// The name of each run folder in `target` whose review has a pull request and
+// that is not cleaned yet, in name order: the runs the board offers to clean.
+function closedRuns(target) {
+  if (!target) return [];
+  return runFolders(target)
+    .filter((folder) => readJsonOrNull(join(folder, CLOSING_FILE))?.pr !== undefined)
+    .filter((folder) => { const { steps, store, points } = paths(folder); return [steps, store, points].some((each) => existsSync(each)); })
+    .map((folder) => basename(folder))
+    .sort();
+}
+
 // The night whose review the board closes (closing.mjs): every unreviewed run
 // in `target`, against the origin/main this checkout fetched last, as the
-// review read it, in the order the runs started, each with its verdicts, the
-// cases it recorded a result for, its summary, its ref, what closing recorded
-// in it and whether it was cleaned; and the queue's worktree, where each of
-// them ran its cases and so wrote its ledger change and drift, with its
-// branch and how to read its git and its ledger. A run that ran its cases
-// elsewhere, as one conducted from another checkout does, wrote its ledger
-// change there, so it is left out of the night and named as `elsewhere`.
-// `issues` are the open issues gh listed last, or null. It is refused with no
-// run to review in the worktree.
+// review read it, in the order the runs started, as closingRun reads it; and
+// the queue's worktree, where each of them ran its cases and so wrote its
+// ledger change and drift, with its branch and how to read its git and its
+// ledger. A run that ran its cases elsewhere, as one conducted from another
+// checkout does, wrote its ledger change there, so it is left out of the night
+// and named as `elsewhere`. `issues` are the open issues gh listed last, or
+// null, and `tracking` the ones among them that track a batch, or null when
+// gh listed none. It is refused with no run to review in the worktree.
 function closingNight(target, issues) {
   if (!target) throw new Refused('the board closes a review only with UAT_TARGET set, where the unreviewed runs are');
   const main = tryGit(kitRoot, ['rev-parse', '--verify', '-q', 'refs/remotes/origin/main^{commit}']);
@@ -1484,23 +1543,7 @@ function closingNight(target, issues) {
   if (!existsSync(worktree) || !isQueueWorktree(worktree)) throw new Refused(`${worktree} is not the queue's worktree of ${kitRoot}, where the night's review is committed`);
   const casesDir = join(worktree, relative(kitRoot, join(skillDir, 'cases')));
   const sameDir = (a, b) => existsSync(a) && existsSync(b) && realpathSync.native(a) === realpathSync.native(b);
-  const runs = runOrder(folders.map((folder) => {
-    const state = readJson(paths(folder).state);
-    const { steps, store, points, summary } = paths(folder);
-    return {
-      run: basename(folder),
-      folder,
-      createdAt: state.createdAt,
-      cases: state.cases,
-      verdicts: Object.fromEntries(state.cases.map((id) => [id, state.results[id]?.verdict ?? SKIPPED])),
-      recorded: state.cases.filter((id) => state.results[id] && state.results[id].verdict !== SKIPPED),
-      summary: readFileSync(summary, 'utf8'),
-      ref: readJsonOrNull(join(folder, LAUNCH_FILE))?.ref ?? null,
-      casesDir: state.casesDir,
-      closing: readJsonOrNull(join(folder, CLOSING_FILE)),
-      cleaned: ![steps, store, points].some((each) => existsSync(each)),
-    };
-  }));
+  const runs = runOrder(folders.map((folder) => closingRun(folder, target)));
   const inWorktree = runs.filter((run) => sameDir(run.casesDir, casesDir));
   const elsewhere = runs.filter((run) => !inWorktree.includes(run)).map(({ run, folder }) => ({ run, folder }));
   if (inWorktree.length === 0) {
@@ -1517,7 +1560,7 @@ function closingNight(target, issues) {
     ledgerPath: inRepo(ledgerFile(join(skillDir, 'cases'))),
     casesPath: inRepo(join(skillDir, 'cases')),
     ledger: () => loadLedger(casesDir),
-    tracking: (cases) => (issues ? trackingIssues(issues, cases) : []),
+    tracking: (cases) => (issues ? trackingIssues(issues, cases) : null),
     git: (args, { allowFail = false } = {}) => (allowFail ? (tryGit(worktree, args) ?? '') : git(worktree, args)),
     // A git command's output as it prints it, its leading spaces kept, as
     // the columns of `status --porcelain` need.

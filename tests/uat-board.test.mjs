@@ -859,9 +859,10 @@ const STEPS = ['issue', 'report', 'commit', 'push', 'pr', 'clean'];
 // A night of two unreviewed runs in the queue's worktree: `a`, which the
 // board started and passed, and `run-b`, conducted there by hand, where `b`
 // failed after a drift answer. An open "UAT batch 7" issue tracks `b`, and the
-// board has listed it.
+// board has listed it. The grader named a file in a's run folder by its path.
 async function closingNight(t) {
-  const board = await kitBoard(t, [caseFile('a', { order: 1 }), caseFile('b', { order: 2 })], () => ({ turns: [{ text: 'Done a.' }], judgements: [{ grade: pass }] }), {
+  const graded = (hold) => ({ ...pass, line: `It wrote ${join(dirname(hold), 'target', 'notes.md')}.` });
+  const board = await kitBoard(t, [caseFile('a', { order: 1 }), caseFile('b', { order: 2 })], (hold) => ({ turns: [{ text: 'Done a.' }], judgements: [{ grade: graded(hold) }] }), {
     issues: [{ number: 7, title: 'UAT batch 7', body: 'Runs:\n\n--cases b\n' }],
   });
   const { kit, url } = board;
@@ -894,7 +895,9 @@ test('the issue step returns its exact gh command and runs nothing, refuses a co
   assert.ok(sameFolder(command.cwd, worktree), 'in the queue\'s worktree');
   assert.equal(command.line, 'gh issue create --title "UAT batch from a, 1 case" --body-file -');
   assert.match(command.input, /^--cases a$/m, 'the body names the batch\'s --cases list on a line of its own');
-  assert.doesNotMatch(command.input, /[A-Za-z]:\|\/tmp\/|uat-/, 'and no path');
+  assert.doesNotMatch(command.input, /[A-Za-z]:\\|\/tmp\/|uat-/, 'and no path');
+  assert.match(command.input, /It wrote <UAT_TARGET>[\\/]notes\.md\./, 'the path the grader wrote, named as UAT_TARGET');
+  assert.equal(plan.body.warning, null, 'gh has listed the open issues');
   assert.deepEqual(plan.body.links, [{ cases: ['b'], runs: ['run-b'], issue: 7 }]);
   assert.deepEqual(plan.body.elsewhere, [{ run: 'by-hand', folder: byHand }], 'a run whose ledger change is elsewhere is named, and left out');
   assert.equal(night.ghCalls().length, before, 'the first call runs nothing');
@@ -966,6 +969,13 @@ test('confirmed in order, the steps leave one commit of the ledger and drift of 
   assert.equal(git(worktree, 'rev-list', '--count', `${kit.originMain()}..uat/queue`), '1', 'one commit for the night');
   assert.deepEqual(git(worktree, 'show', '--name-only', '--format=', 'uat/queue').split('\n'), commit.files);
 
+  // A confirmation of the push of a branch that has moved since is refused.
+  const stale = await close(url, { step: 'push' });
+  git(worktree, 'commit', '-q', '--allow-empty', '-m', 'a commit after the push was shown');
+  const moved = await close(url, { step: 'push', confirm: stale.body.confirm });
+  assert.equal(moved.status, 409, JSON.stringify(moved.body));
+  assert.match(moved.body.message, /not a confirmation of the commands the push step runs now/);
+  git(worktree, 'reset', '-q', '--hard', 'HEAD~1');
   const push = await confirmStep(night, { step: 'push' });
   assert.deepEqual(push.commands.map((each) => each.line), ['git push origin uat/queue']);
   assert.equal(git(kit.origin, 'rev-parse', 'uat/queue'), git(worktree, 'rev-parse', 'uat/queue'), 'origin holds the branch');
@@ -979,18 +989,24 @@ test('confirmed in order, the steps leave one commit of the ledger and drift of 
   assert.match(opened.stdin, /^Closes #100$/m, 'a closes the issue its pass reports');
   assert.match(opened.stdin, /^Refs #7$/m, 'b failed, so its issue stays open, linked');
   assert.ok(opened.stdin.includes(`\`${nameA}\``) && opened.stdin.includes('`run-b`'), 'each run named');
-  assert.doesNotMatch(opened.stdin, /[A-Za-z]:\|\/tmp\/|uat-/, 'and no path');
+  assert.doesNotMatch(opened.stdin, /[A-Za-z]:\\|\/tmp\/|uat-/, 'and no path');
   for (const folder of [runA, runB]) assert.equal(readJson(join(folder, 'closing.json')).pr, 'https://github.com/uat/scratch/pull/101');
   assert.deepEqual(night.ghCalls().filter((call) => call.args[1] === 'create').map((call) => call.args.slice(0, 2).join(' ')), ['issue create', 'pr create'], 'one issue and one pull request');
 });
 
-test('clean, once the pull request is open, names each case of the run that did not pass before it runs, and keeps the run\'s record', async (t) => {
+test('clean, once the pull request is open, and still once it merged, names each case of the run that did not pass before it runs, and keeps the run\'s record', async (t) => {
   const night = await closingNight(t);
-  const { url, script, runA, runB, nameA } = night;
+  const { url, script, worktree, runA, runB, nameA } = night;
   const early = await close(url, { step: 'clean', run: 'run-b' });
   assert.equal(early.status, 409, JSON.stringify(early.body));
+  assert.match(early.body.message, /no pull request open for its review yet/);
+  assert.deepEqual((await stateOf(url)).closed, []);
   for (const step of ['issue', 'report', 'commit', 'push', 'pr']) await confirmStep(night, { step });
+  assert.deepEqual((await stateOf(url)).closed, [nameA, 'run-b'].sort(), 'the state names each run to clean');
 
+  // The pull request merges, and the review, which fetches origin, holds no run.
+  git(worktree, 'push', '-q', 'origin', 'uat/queue:main');
+  assert.deepEqual((await reviewOf(url)).body.runs, []);
   const passed = await close(url, { step: 'clean', run: nameA });
   const unnamed = await close(url, { step: 'clean' });
   const nowhere = await close(url, { step: 'clean', run: 'nowhere' });
@@ -1005,6 +1021,31 @@ test('clean, once the pull request is open, names each case of the run that did 
   assert.equal(existsSync(join(runB, 'steps')), false, 'its working copies are gone');
   for (const kept of ['summary.md', 'review.md', 'state.json']) assert.ok(existsSync(join(runB, kept)), kept);
   assert.ok(existsSync(join(runA, 'steps')), 'a run not cleaned keeps its working copies');
+  assert.deepEqual((await stateOf(url)).closed, [nameA], 'a cleaned run is no longer offered');
+});
+
+test('a night whose run the board started at another ref is committed on top of origin/main, so its pull request carries the night\'s commit alone', async (t) => {
+  const { kit, url, ghCalls } = await kitBoard(t, [caseFile('a', { order: 1 })], () => ({ turns: [{ text: 'Done a.' }], judgements: [{ grade: pass }] }));
+  // A ticket's branch, pushed before it merges, with a commit main lacks.
+  git(kit.dir, 'switch', '-q', '-c', 'ticket');
+  writeFileSync(join(kit.dir, 'ticket.txt'), 'the ticket\'s change\n');
+  git(kit.dir, 'add', '-A');
+  git(kit.dir, 'commit', '-q', '-m', 'the ticket');
+  git(kit.dir, 'push', '-q', 'origin', 'ticket');
+  git(kit.dir, 'switch', '-q', 'main');
+  const started = await post(url, '/api/start', { cases: 'a', ref: 'ticket' });
+  assert.equal(started.status, 200, JSON.stringify(started.body));
+  await ended(started.body.folder);
+  const worktree = join(kit.target, 'worktree');
+  const night = { url, ghCalls };
+  for (const step of ['issue', 'report']) await confirmStep(night, { step });
+
+  const commit = await confirmStep(night, { step: 'commit' });
+
+  assert.deepEqual(commit.commands[0].argv, ['git', 'checkout', '-q', '-B', 'uat/queue', kit.originMain()], 'first back to origin/main, the night\'s changes carried over');
+  assert.equal(git(worktree, 'rev-parse', 'uat/queue^'), kit.originMain(), 'the night\'s commit sits on origin/main');
+  assert.deepEqual(git(worktree, 'show', '--name-only', '--format=', 'uat/queue').split('\n'), ['.claude/skills/uat/ledger.json']);
+  assert.equal(existsSync(join(worktree, 'ticket.txt')), false, 'and carries nothing of the ticket');
 });
 
 test('the page offers the steps that close the review in their order, each showing its commands and their input before the button that runs them', async (t) => {

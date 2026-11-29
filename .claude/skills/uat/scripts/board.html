@@ -369,7 +369,11 @@ function reviewSection() {
   if (review.value === null) return [error ?? el('p', { class: 'muted' }, 'Reading the review…'), el('div', { class: 'actions' }, again)];
   const { main, runs, cases, fetchError } = review.value;
   const stale = fetchError ? el('p', { class: 'card notice' }, `Read against the origin/main this checkout fetched last, since origin could not be fetched: ${fetchError}`) : null;
-  if (runs.length === 0) return [error, stale, el('p', { class: 'muted' }, 'No unreviewed run in UAT_TARGET: every finished run\'s ledger change is on origin/main.'), el('div', { class: 'actions' }, again)];
+  if (runs.length === 0) {
+    // A run whose review merged can still be cleaned.
+    const cleaning = (lastState?.closed ?? []).length === 0 ? [] : [el('h3', {}, STEP_TITLE_CLEAN), cleanList()];
+    return [error, stale, el('p', { class: 'muted' }, 'No unreviewed run in UAT_TARGET: every finished run\'s ledger change is on origin/main.'), el('div', { class: 'actions' }, again), cleaning];
+  }
   const look = cases.filter((entry) => entry.look.length > 0);
   const clean = cases.filter((entry) => entry.look.length === 0);
   return [
@@ -395,7 +399,6 @@ const CLOSE_STEPS = [
   ['pr', 'Open the pull request that links or closes each batch issue'],
   ['clean', 'Clean each reviewed run'],
 ];
-const STEP_TITLES = Object.fromEntries(CLOSE_STEPS);
 
 // Each step as the board last answered it, by its name and, for clean, by
 // its run: what it would run, or that it is done, or why it was refused. The
@@ -404,10 +407,13 @@ let closing = { plans: new Map(), links: {} };
 
 // The body of a step's call: the step, the issues to link for the issue
 // step, and the run for clean.
+const STEP_TITLE_CLEAN = CLOSE_STEPS.at(-1)[1];
+
 const stepBody = (step, run) => ({ step, ...(step === 'issue' ? { links: closing.links } : {}), ...(run ? { run } : {}) });
 
 // Reads each step in order, which runs nothing, up to the first with commands
-// left to run, then clean for each run once the pull request is open.
+// left to run while a run is unreviewed, then clean for each run whose pull
+// request is open, as the state names them, merged or not.
 async function readClosing() {
   const plans = new Map();
   const ask = async (key, body) => {
@@ -418,12 +424,13 @@ async function readClosing() {
     }
     return plans.get(key);
   };
-  for (const [step] of CLOSE_STEPS.slice(0, -1)) {
-    const read = await ask(step, stepBody(step));
-    if (read.error || read.value.status !== 'done') break;
+  if (review.value?.runs.length > 0) {
+    for (const [step] of CLOSE_STEPS.slice(0, -1)) {
+      const read = await ask(step, stepBody(step));
+      if (read.error || read.value.status !== 'done') break;
+    }
   }
-  const pr = plans.get('pr')?.value;
-  if (pr?.status === 'done') for (const run of pr.runs) await ask(`clean:${run}`, stepBody('clean', run));
+  for (const run of lastState?.closed ?? []) await ask(`clean:${run}`, stepBody('clean', run));
   closing = { ...closing, plans };
   paint();
 }
@@ -450,7 +457,7 @@ function stepCard(step, plan, run) {
   };
   const ran = (answer) => `Ran ${plural(answer.results.length, 'command')}: ${answer.results.map((each) => each.output || each.line).join('; ')}`;
   return el('div', { class: 'card' },
-    plan.warning ? el('p', { class: 'notice' }, `Before you clean it: ${plan.warning}.`) : null,
+    plan.warning ? el('p', { class: 'notice' }, `First: ${plan.warning}.`) : null,
     (plan.links ?? []).length === 0 ? null : el('ul', {}, plan.links.map((link) => el('li', {}, 'Links ', el('code', {}, `--cases ${link.cases.join(',')}`), ` to the open issue ${issues([link.issue])}, and runs no command for it.`))),
     plan.files ? titledList('It commits', plan.files.map((file) => el('li', {}, el('code', {}, file)))) : null,
     plan.commands.map((command) => el('div', {},
@@ -490,8 +497,9 @@ function linkForm(plan) {
 function elsewhereNotice() {
   const elsewhere = [...closing.plans.values()].find((read) => read.value)?.value.elsewhere ?? [];
   if (elsewhere.length === 0) return null;
-  return el('p', { class: 'card notice' }, `Not closed here, since ${elsewhere.length === 1 ? 'it' : 'they'} ran ${elsewhere.length === 1 ? 'its' : 'their'} cases outside the queue's worktree, where ${elsewhere.length === 1 ? 'its' : 'their'} ledger change is: `,
-    elsewhere.map((run, i) => [i === 0 ? '' : ', ', el('code', {}, run.run)]), '. Close each where it ran, with report --issue, a commit and a pull request there.');
+  return el('p', { class: 'card notice' }, 'Not closed here: ',
+    elsewhere.map((run, i) => [i === 0 ? '' : ', ', el('code', {}, run.run)]),
+    ". Each ran its cases outside the queue's worktree, so its ledger change is where it ran: close it there, with report --issue, a commit and a pull request.");
 }
 
 // One step as the page last read it: done, its card, refused, or not reached.
@@ -499,6 +507,14 @@ function stepItem(step, read, run) {
   if (!read) return el('p', { class: 'muted' }, 'Once the step before it is done.');
   if (read.error) return el('p', { class: 'error' }, `Refused: ${read.error}`);
   return read.value.status === 'done' ? el('p', {}, doneText(step, read.value)) : stepCard(step, read.value, run);
+}
+
+// Clean for each run whose pull request is open, merged or not, as the state
+// names them.
+function cleanList() {
+  const closed = lastState?.closed ?? [];
+  if (closed.length === 0) return el('p', { class: 'muted' }, 'Once the pull request of a run is open.');
+  return el('ul', {}, closed.map((run) => el('li', {}, el('code', {}, run), stepItem('clean', closing.plans.get(`clean:${run}`), run))));
 }
 
 // The steps that close the review, in order, each showing its commands before
@@ -512,11 +528,7 @@ function closingSection() {
     el('div', { class: 'actions' }, again),
     elsewhereNotice(),
     el('ol', {}, CLOSE_STEPS.map(([step, title]) => el('li', {}, el('strong', {}, title),
-      step === 'clean'
-        ? (closing.plans.get('pr')?.value?.status === 'done'
-          ? el('ul', {}, closing.plans.get('pr').value.runs.map((run) => el('li', {}, el('code', {}, run), stepItem('clean', closing.plans.get(`clean:${run}`), run))))
-          : el('p', { class: 'muted' }, 'Once the pull request is open.'))
-        : stepItem(step, closing.plans.get(step)),
+      step === 'clean' ? cleanList() : stepItem(step, closing.plans.get(step)),
     ))),
   ];
 }
@@ -594,7 +606,7 @@ async function readReview() {
     review = { value: review.value, error: error.message };
   }
   paint();
-  if (review.value?.runs.length > 0) readClosing();
+  readClosing();
 }
 
 async function refresh() {
@@ -605,8 +617,8 @@ async function refresh() {
     lastState = state;
     paint();
     // A run leaves the runs under way before its report runs, so the review
-    // is read again on either change.
-    const runs = JSON.stringify([state.runs.map((run) => run.run), state.reported]);
+    // is read again on either change, and on a change of the runs to clean.
+    const runs = JSON.stringify([state.runs.map((run) => run.run), state.reported, state.closed]);
     if (runs !== runsSeen) {
       runsSeen = runs;
       readReview();

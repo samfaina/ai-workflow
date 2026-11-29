@@ -7,28 +7,33 @@
 //   report  runs `report --issue <n>` for each run, in the order the runs
 //           started, so the ledger entries name the issue that reports them
 //   commit  commits the ledger and the drift in the queue's worktree, as one
-//           commit for the night, on the queue's branch
+//           commit for the night on the queue's branch, on top of origin/main
 //   push    pushes that branch to origin
 //   pr      opens the one pull request from that branch to main, whose body
 //           closes each batch issue whose runs passed every case, and links
 //           each other one
-//   clean   runs `clean` for one reviewed run, naming first any case that did
-//           not pass, whose working copy and session log it deletes
+//   clean   runs `clean` for one run whose pull request is open, merged or
+//           not, naming first any case that did not pass, whose working copy
+//           and session log it deletes
 //
 // A step writes outside the run folders, so each works in two calls. The
 // first, with no `confirm`, returns the exact commands the step would run, a
 // line each, with the input each reads, and `confirm`, the digest of those
-// commands: it runs nothing. The second runs them only when it carries that
-// same digest, computed again from what the step would run then, so a
-// confirmation of other commands, or of a step whose state has changed since,
-// is refused. Nothing leaves the machine without that second call. A step
-// whose work is done says so, `done`, and has nothing to confirm, and a step
-// whose step before it is not done is refused, naming it.
+// commands and of the commit they start from: it runs nothing. The second
+// runs them only when it carries that same digest, computed again from what
+// the step would run then, so a confirmation of other commands, or of a step
+// whose state has changed since, is refused. Nothing leaves the machine
+// without that second call. A step whose work is done says so, `done`, and has
+// nothing to confirm, and a step whose step before it is not done is refused,
+// naming it.
 //
-// run.mjs gathers the night (closingNight there) and gives it here: the runs,
-// the queue's worktree and how to read its git and its ledger. A run that ran
-// its cases outside the worktree is not closed here: each answer names the
-// night's runs as `runs`, and each such run as `elsewhere`.
+// run.mjs gives the context: `night()`, the night it gathers (closingNight
+// there), with the runs, the queue's worktree and how to read its git and its
+// ledger, and `closedRun(name)`, the run of that name whose pull request is
+// open, for clean, which needs no night: a run stays cleanable once its review
+// merged. A run that ran its cases outside the worktree is not closed here:
+// each answer of a step but clean names the night's runs as `runs`, and each
+// such run as `elsewhere`.
 
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -39,52 +44,67 @@ import { readJsonOrNull, writeJson } from './json-file.mjs';
 import { Refused } from './refused.mjs';
 
 // What closing records in each run folder: the issue that reports its batch,
-// and the pull request that reviews it.
+// the night's commit, and the pull request that reviews it.
 export const CLOSING_FILE = 'closing.json';
 
-export const STEPS = ['issue', 'report', 'commit', 'push', 'pr', 'clean'];
-const BEFORE = { report: 'issue', commit: 'report', push: 'commit', pr: 'push', clean: 'pr' };
-const WHAT = {
-  issue: 'open or link each batch\'s issue',
-  report: 'run report --issue for each run',
-  commit: 'commit the ledger and the drift',
-  push: 'push the queue\'s branch',
-  pr: 'open the pull request',
-  clean: 'clean a reviewed run',
-};
+// Each step, the step it comes after, and what it does, in their order.
+const ORDER = [
+  ['issue', null, 'open or link each batch\'s issue'],
+  ['report', 'issue', 'run report --issue for each run'],
+  ['commit', 'report', 'commit the ledger and the drift'],
+  ['push', 'commit', 'push the queue\'s branch'],
+  ['pr', 'push', 'open the pull request'],
+  ['clean', null, 'clean a reviewed run'],
+];
+export const STEPS = ORDER.map(([step]) => step);
+const BEFORE = Object.fromEntries(ORDER.map(([step, before]) => [step, before]));
+const WHAT = Object.fromEntries(ORDER.map(([step, , what]) => [step, what]));
 
 // The longest one command may take before it is stopped.
 const COMMAND_MS = 120_000;
 
 const plural = (count, noun, many = `${noun}s`) => `${count} ${count === 1 ? noun : many}`;
+// The verdict of a passed case, as record saves it.
 const PASS = 'Pass';
 
 // An argument as a command line shows it: in double quotes unless it holds
 // only characters no shell reads.
-const shown = (arg) => (/^[\w.\\/:@=+,-]+$/.test(arg) ? arg : `"${arg}"`);
-export const commandLine = (argv) => argv.map(shown).join(' ');
+const asShown = (arg) => (/^[\w.\\/:@=+,-]+$/.test(arg) ? arg : `"${arg}"`);
+export const commandLine = (argv) => argv.map(asShown).join(' ');
 
 // A command of a step: `argv` run in `cwd`, reading `input` on stdin when
 // given. gh runs through the shell, so that a gh.cmd on PATH runs too, and so
 // each of its arguments must hold only what no shell reads inside double
 // quotes. `after` records what the command did, from its output.
 function command(cwd, argv, { input, shell = false, after } = {}) {
-  if (shell && argv.some((arg) => !/^[\w .,:#/()=+-]*$/.test(arg))) throw new Error(`an argument no shell may read: ${JSON.stringify(argv)}`);
+  if (shell && argv.some((arg) => !/^[\w .,:#/()=+-]*$/.test(arg))) {
+    throw new Refused(`the board runs gh through the shell, and ${JSON.stringify(argv)} holds an argument a shell would read: run it by hand`);
+  }
   return { cwd, argv, line: commandLine(argv), ...(input === undefined ? {} : { input }), shell, after };
 }
 
-// The digest a confirmation carries: of the step, the run it is for, each
-// command's folder, arguments and input, and the issues it links.
+// The digest a confirmation carries: of the step, the run it is for, the
+// commit its commands start from, each command's folder, arguments and input,
+// and the issues it links.
 function digestOf(step, body, plan) {
-  const what = { step, run: body.run ?? null, commands: plan.commands.map(({ cwd, argv, input }) => ({ cwd, argv, input: input ?? null })), links: plan.links ?? [] };
+  const what = {
+    step,
+    run: body.run ?? null,
+    basis: plan.basis ?? null,
+    commands: plan.commands.map(({ cwd, argv, input }) => ({ cwd, argv, input: input ?? null })),
+    links: plan.links ?? [],
+  };
   return createHash('sha256').update(JSON.stringify(what)).digest('hex');
 }
 
 // Adds `fields` to the closing record of the run `run`.
 const recordClosing = (run, fields) => writeJson(join(run.folder, CLOSING_FILE), { ...(readJsonOrNull(join(run.folder, CLOSING_FILE)) ?? {}), ...fields });
 
-// The number of the issue or pull request whose URL gh printed, as `kind`
-// (issues or pull) names it.
+// The first value of the closing record's `field` that one of `runs` holds.
+const recordedIn = (runs, field) => runs.map((run) => run.closing?.[field]).find((value) => value !== undefined);
+
+// The URL of the issue or pull request that gh printed, as `kind` (issues or
+// pull) names it.
 function urlIn(stdout, kind) {
   const url = stdout.trim().split(/\r?\n/).reverse().find((line) => new RegExp(`/${kind}/\\d+$`).test(line.trim()));
   if (url === undefined) throw new Refused(`gh printed no URL of the ${kind === 'pull' ? 'pull request' : 'issue'} it opened: ${stdout.trim()}`);
@@ -102,16 +122,19 @@ function batchesOf(night) {
   return [...batches.values()];
 }
 
+// Whether every case of the run passed.
 const passedAll = (run) => run.cases.every((id) => run.verdicts[id] === PASS);
+// Each case of the run that did not pass, with its verdict, a skip's included.
 const notPassed = (run) => run.cases.filter((id) => run.verdicts[id] !== PASS).map((id) => ({ case: id, verdict: run.verdicts[id] }));
+// The run's ref, as an issue or pull request names it, when it is not main.
 const offMain = (run) => (run.ref && run.ref !== 'main' ? `, at \`${run.ref}\`` : '');
-const runNames = (runs) => runs.map((run) => `\`${run.run}\``).join(', ');
 
+// The title of a batch's new issue, which status finds as a "UAT batch" issue.
 const issueTitle = (batch) => `UAT batch from ${batch.cases[0]}, ${plural(batch.cases.length, 'case')}`;
 
 // The body of a batch's issue: its runs, its --cases list on a line of its
-// own, as status finds a batch's issue by, and each run's summary. It holds
-// no path, since it leaves the machine.
+// own, as status finds a batch's issue by, and each run's summary, whose
+// paths run.mjs has taken out. It leaves the machine.
 function issueBody(batch) {
   return [
     `The UAT batch below ran in ${plural(batch.runs.length, 'run')}, ${batch.runs.map((run) => `\`${run.run}\`${offMain(run)}`).join(', ')}. This issue reports ${batch.runs.length === 1 ? 'it' : 'them'}, and the pull request of the review links or closes it.`,
@@ -124,8 +147,10 @@ function issueBody(batch) {
   ].join('\n');
 }
 
-// The batch issues as the issue step leaves them: each batch with the issue
-// recorded for it, or one to link, or none yet.
+// The issue step: for each batch, the issue recorded for it, or one to link,
+// the one `links` names for its --cases list, or else the open one gh last
+// listed for it, or else the gh command that opens it. When gh has listed no
+// issue since the board started, it warns that an open one may exist.
 function planIssue(night, body) {
   const links = body.links ?? {};
   if (typeof links !== 'object' || links === null || Array.isArray(links) || !Object.values(links).every((n) => Number.isInteger(n) && n > 0)) {
@@ -136,13 +161,13 @@ function planIssue(night, body) {
   const done = [];
   for (const batch of batchesOf(night)) {
     const entry = { cases: batch.cases, runs: batch.runs.map((run) => run.run) };
-    const recorded = batch.runs.map((run) => run.closing?.issue).find(Number.isInteger);
-    if (batch.runs.every((run) => Number.isInteger(run.closing?.issue))) {
+    const recorded = recordedIn(batch.runs, 'issue');
+    if (batch.runs.every((run) => run.closing?.issue !== undefined)) {
       done.push({ ...entry, issue: recorded });
       continue;
     }
     const record = (issue) => batch.runs.forEach((run) => recordClosing(run, { issue }));
-    const issue = links[batch.key] ?? recorded ?? night.tracking(batch.cases)[0];
+    const issue = links[batch.key] ?? recorded ?? night.tracking(batch.cases)?.[0];
     if (issue !== undefined) {
       linked.push({ ...entry, issue, record: () => record(issue) });
       continue;
@@ -153,11 +178,13 @@ function planIssue(night, body) {
       after: (stdout) => record(Number(urlIn(stdout, 'issues').match(/(\d+)$/)[1])),
     }));
   }
+  const unlisted = commands.length > 0 && night.tracking([]) === null;
   return {
     status: commands.length === 0 && linked.length === 0 ? 'done' : 'confirm',
     commands,
     links: linked.map(({ record, ...each }) => each),
     issues: done,
+    warning: unlisted ? 'gh has listed no open issue since the board started, so an open "UAT batch" issue may already track a batch: look for one first, and link it instead' : null,
     apply: () => linked.forEach((each) => each.record()),
   };
 }
@@ -174,9 +201,9 @@ function reportedWithIssue(ledger, run) {
   });
 }
 
-// `report --issue` for each run, all of them in the order they started once
-// one lacks it, so that a later run's entry for a case they share is the one
-// the ledger keeps.
+// The report step: `report --issue` for each run, all of them in the order
+// they started once one lacks it, so that a later run's entry for a case they
+// share is the one the ledger keeps.
 function planReport(night) {
   const ledger = night.ledger();
   if (night.runs.every((run) => reportedWithIssue(ledger, run))) return { status: 'done', commands: [] };
@@ -197,39 +224,53 @@ function changedFiles(night) {
   return files;
 }
 
-// Whether the queue's branch holds a commit that origin/main does not.
-const ahead = (night) => Number(night.git(['rev-list', '--count', `${night.main}..${night.branch}`])) > 0;
-
+// The commit step: the changed ledger and case files, committed as one commit
+// on the queue's branch, which is first brought to origin/main when it is
+// elsewhere, as a board start at another ref leaves it, so that the pull
+// request carries the night's commit alone. git carries the uncommitted
+// changes over, and refuses to over one it would overwrite. Each run records
+// the commit.
 function planCommit(night) {
   const branch = night.git(['rev-parse', '--abbrev-ref', 'HEAD']);
   if (branch !== night.branch) throw new Refused(`the queue's worktree ${night.worktree} is on ${branch}, not on ${night.branch}, where the night's review is committed: switch it back, then commit`);
   const files = changedFiles(night);
+  const head = night.git(['rev-parse', 'HEAD']);
   if (files.length === 0) {
-    if (ahead(night)) return { status: 'done', commands: [], commit: night.git(['rev-parse', 'HEAD']) };
-    throw new Refused(`the ledger and the case files in the queue's worktree ${night.worktree} hold no change, and ${night.branch} no commit over origin/main: the night's ledger change is not there to commit`);
+    const commit = recordedIn(night.runs, 'commit');
+    if (night.runs.every((run) => run.closing?.commit !== undefined)) return { status: 'done', commands: [], commit };
+    throw new Refused(`the ledger and the case files in the queue's worktree ${night.worktree} hold no change, so the night's ledger change is not there to commit`);
   }
   const message = `chore(uat): the ledger and drift of ${plural(night.runs.length, 'UAT run')}, ${night.runs.map((run) => run.run).join(', ')}`;
+  const toMain = head === night.main ? [] : [command(night.worktree, ['git', 'checkout', '-q', '-B', night.branch, night.main])];
   return {
     status: 'confirm',
+    basis: head,
     files,
-    commands: [command(night.worktree, ['git', 'add', '--', ...files]), command(night.worktree, ['git', 'commit', '-q', '-m', message, '--', ...files])],
+    commands: [
+      ...toMain,
+      command(night.worktree, ['git', 'add', '--', ...files]),
+      command(night.worktree, ['git', 'commit', '-q', '-m', message, '--', ...files], {
+        after: () => {
+          const commit = night.git(['rev-parse', 'HEAD']);
+          night.runs.forEach((run) => recordClosing(run, { commit }));
+        },
+      }),
+    ],
   };
 }
 
+// The push step: the queue's branch, unless origin holds it as it is.
 function planPush(night) {
   if (changedFiles(night).length > 0) throw new Refused(`the ledger or a case file in the queue's worktree changed since the commit: ${WHAT.commit} first`);
   const head = night.git(['rev-parse', night.branch]);
   const pushed = night.git(['rev-parse', '-q', '--verify', `refs/remotes/origin/${night.branch}`], { allowFail: true });
   if (pushed === head) return { status: 'done', commands: [], commit: head };
-  return { status: 'confirm', commit: head, commands: [command(night.worktree, ['git', 'push', 'origin', night.branch])] };
+  return { status: 'confirm', basis: head, commit: head, commands: [command(night.worktree, ['git', 'push', 'origin', night.branch])] };
 }
 
 // The body of the night's pull request: each run, and each batch issue it
 // closes, when every case of the batch's runs passed, or links.
 function prBody(night) {
-  const batches = batchesOf(night);
-  const issueOf = (batch) => batch.runs.find((run) => run.closing?.issue)?.closing.issue;
-  const closes = (batch) => batch.runs.every(passedAll);
   const runLine = (run) => {
     const failed = notPassed(run);
     const verdict = failed.length === 0 ? 'every case passed' : `${failed.map((each) => `\`${each.case}\` ${each.verdict}`).join(', ')}`;
@@ -240,18 +281,20 @@ function prBody(night) {
     '',
     ...night.runs.map(runLine),
     '',
-    ...batches.map((batch) => `${closes(batch) ? 'Closes' : 'Refs'} #${issueOf(batch)}`),
+    ...batchesOf(night).map((batch) => `${batch.runs.every(passedAll) ? 'Closes' : 'Refs'} #${recordedIn(batch.runs, 'issue')}`),
     '',
   ].join('\n');
 }
 
+// The pull request step: the one pull request from the queue's branch to
+// main, recorded in each run once gh opened it.
 function planPr(night) {
-  const pr = night.runs.map((run) => run.closing?.pr).find(Boolean);
-  if (night.runs.every((run) => run.closing?.pr)) return { status: 'done', commands: [], pr };
+  if (night.runs.every((run) => run.closing?.pr !== undefined)) return { status: 'done', commands: [], pr: recordedIn(night.runs, 'pr') };
   const day = night.runs[0].createdAt.slice(0, 10);
   const title = `UAT review of ${plural(night.runs.length, 'run')}, from ${day}`;
   return {
     status: 'confirm',
+    basis: night.git(['rev-parse', night.branch]),
     commands: [command(night.worktree, ['gh', 'pr', 'create', '--base', 'main', '--head', night.branch, '--title', title, '--body-file', '-'], {
       input: prBody(night),
       shell: true,
@@ -263,22 +306,27 @@ function planPr(night) {
   };
 }
 
-function planClean(night, body) {
+// The clean step: `clean` for the run `body.run` once its pull request is
+// open, with each of its cases that did not pass, named first.
+function planClean(context, body) {
   if (typeof body.run !== 'string') throw refused(400, 'a clean names its run, as "run", the name of its run folder');
-  const run = night.runs.find((each) => each.run === body.run);
-  if (!run) throw refused(404, `no run ${body.run} in the review`);
+  const found = context.closedRun(body.run);
+  if (found === null) throw refused(404, `no finished run ${body.run} in UAT_TARGET`);
+  const { run, worktree, script } = found;
+  if (run.closing?.pr === undefined) throw new Refused(`the run ${run.run} has no pull request open for its review yet: ${WHAT.pr} first, which cleaning waits for`);
   const failed = notPassed(run);
   const warning = failed.length === 0
     ? null
     : `${failed.map((each) => `${each.case} (${each.verdict})`).join(', ')} did not pass: clean deletes ${failed.length === 1 ? 'its' : 'their'} working copy and session log, which whoever investigates ${failed.length === 1 ? 'it' : 'them'} would read`;
-  const shown = { run: run.run, notPassed: failed, warning };
-  if (run.cleaned) return { status: 'done', commands: [], ...shown };
-  return { status: 'confirm', ...shown, commands: [command(night.worktree, [process.execPath, night.script, 'clean', '--run', run.folder])] };
+  const about = { run: run.run, notPassed: failed, warning };
+  if (run.cleaned) return { status: 'done', commands: [], ...about };
+  return { status: 'confirm', ...about, commands: [command(worktree, [process.execPath, script, 'clean', '--run', run.folder])] };
 }
 
-const PLANS = { issue: planIssue, report: planReport, commit: planCommit, push: planPush, pr: planPr, clean: planClean };
+const PLANS = { issue: planIssue, report: planReport, commit: planCommit, push: planPush, pr: planPr };
 
-// The plan of `step` for `night`, refused when the step before it is not done.
+// The plan of `step`, a step but clean, for `night`, refused when the step
+// before it is not done.
 function planOf(night, step, body) {
   const before = BEFORE[step];
   if (before && planOf(night, before, {}).status !== 'done') {
@@ -306,26 +354,34 @@ function runCommand(cmd) {
 }
 
 // What a step answers: its commands as they are shown, and what to confirm.
-const answerOf = (step, body, { apply, commands, ...plan }) => ({
+const answerOf = (step, body, { apply, commands, basis, ...plan }) => ({
   step,
   ...plan,
   commands: commands.map(({ cwd, argv, line, input }) => ({ cwd, argv, line, ...(input === undefined ? {} : { input }) })),
-  ...(plan.status === 'confirm' ? { confirm: digestOf(step, body, { ...plan, commands }) } : {}),
+  ...(plan.status === 'confirm' ? { confirm: digestOf(step, body, { ...plan, basis, commands }) } : {}),
 });
 
+// The step whose commands are running, if any: one at a time.
 let running = null;
 
-// The board's POST /api/close: `body.step`, one of STEPS, read from the night
-// `nightOf()` gathers. Without `body.confirm`, the step's plan, which runs
-// nothing; with it, the step's commands, run one after another once it
-// confirms them, stopping at the first that fails.
-export async function closeStep(nightOf, body) {
+// The board's POST /api/close: `body.step`, one of STEPS, for the `context`
+// run.mjs gives. Without `body.confirm`, the step's plan, which runs nothing;
+// with it, the step's commands, run one after another once it confirms them,
+// stopping at the first that fails.
+export async function closeStep(context, body) {
   const { step } = body;
   if (!STEPS.includes(step)) throw refused(400, `"step" is one of ${STEPS.join(', ')}, not ${JSON.stringify(step)}`);
   if (running) throw new Refused(`the ${running} step is running: wait for it to end`);
-  const night = nightOf();
-  const plan = planOf(night, step, body);
-  const answer = { ...answerOf(step, body, plan), runs: night.runs.map((run) => run.run), elsewhere: night.elsewhere };
+  let plan;
+  let answer;
+  if (step === 'clean') {
+    plan = planClean(context, body);
+    answer = answerOf(step, body, plan);
+  } else {
+    const night = context.night();
+    plan = planOf(night, step, body);
+    answer = { ...answerOf(step, body, plan), runs: night.runs.map((run) => run.run), elsewhere: night.elsewhere };
+  }
   if (body.confirm === undefined) return answer;
   if (plan.status === 'done') throw new Refused(`the ${step} step has nothing left to run`);
   if (body.confirm !== answer.confirm) {
