@@ -9,7 +9,8 @@
   the state from the board's own endpoint, /api/state, every few seconds, and
   calls nothing but the board's endpoints, named in API below. From it the
   person starts one batch at a ref, or the UAT queue, asks the queue to stop
-  after the current case, follows each run's log, copies a /uat line, and
+  after the current case, sees why the queue passes over a batch and retries
+  one whose last run did not pass, follows each run's log, copies a /uat line, and
   reads the morning review of the unreviewed runs, from /api/review, and
   closes it, one step at a time, from /api/close: each step shows the exact
   commands it would run, and runs them only once the person confirms them.
@@ -78,7 +79,7 @@ const REFRESH_MS = 5000;
 const LOG_KEPT = 200_000;
 
 // The board's endpoints, the only places the page calls.
-const API = { state: '/api/state', start: '/api/start', queue: '/api/queue', stop: '/api/stop', log: '/api/log', review: '/api/review', close: '/api/close' };
+const API = { state: '/api/state', start: '/api/start', queue: '/api/queue', stop: '/api/stop', retry: '/api/retry', log: '/api/log', review: '/api/review', close: '/api/close' };
 
 // Calls the board's endpoint `name`: a GET with `query`, or with `body` a
 // POST of it as JSON. Resolves with the JSON it answers, or rejects with the
@@ -277,11 +278,27 @@ function tracking(run) {
   return run.tracking.length === 0 ? 'Tracking issue: none open.' : `Tracking issue: ${issues(run.tracking)}`;
 }
 
+// Why the UAT queue passes the run over, as the state says, or nothing when
+// the queue runs it. A batch whose last run did not pass gets the button that
+// retries it, which makes it eligible for the queue again, once the board
+// knows that run's folder to record the retry beside.
+function passedOverItem(run) {
+  const { passedOver } = run;
+  if (!passedOver) return null;
+  const retry = () => call('retry', { body: { cases: run.cases.join(',') } });
+  const retried = (answer) => `Retried ${answer.run}: the next UAT queue runs --cases ${run.cases.join(',')} again.`;
+  const canRetry = passedOver.reason === 'failed' && passedOver.lastRun.run !== null;
+  return el('li', { class: 'notice' }, `The UAT queue passes it over: ${passedOver.why}.`,
+    canRetry ? el('div', { class: 'actions' }, actionButton('Retry this batch', retry, retried)) : null,
+  );
+}
+
 // A batch, or an assisted run: the same fields, and a token line for a batch.
 function runCard(run, index, { batch }) {
   return el('div', { class: 'card' },
     el('h3', {}, `${index + 1}. From `, el('code', {}, run.cases[0]), `, ${plural(run.cases.length, 'case')}`),
     el('ul', {},
+      passedOverItem(run),
       el('li', {}, tracking(run)),
       batch ? el('li', {}, el('code', {}, 'UAT_GH_TOKEN'), run.needsToken ? ': needed, since a case runs gh or reaches GitHub.' : ': not needed.') : null,
       el('li', {}, 'Due:', el('ul', {}, run.due.map(dueItem))),

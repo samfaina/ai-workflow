@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 
@@ -223,7 +223,7 @@ test('the board serves its page, and the page calls nothing but the board\'s end
   assert.ok(table, 'the page names its endpoints in one table');
   assert.match(html, /function call\(name\b/, 'and calls each one by its name in that table');
   const paths = [...table.matchAll(/'([^']*)'/g)].map(([, path]) => path);
-  assert.deepEqual(paths, ['/api/state', '/api/start', '/api/queue', '/api/stop', '/api/log', '/api/review', '/api/close']);
+  assert.deepEqual(paths, ['/api/state', '/api/start', '/api/queue', '/api/stop', '/api/retry', '/api/log', '/api/review', '/api/close']);
   for (const path of paths) {
     const endpoint = await request(new URL(path, output.url));
     assert.notEqual(endpoint.body.message, `no ${path} on the board`, `${path} is one of the board's endpoints`);
@@ -651,6 +651,65 @@ test('when the queue the board starts ends before it holds UAT_TARGET, the board
   const hold = join(kit.target, 'queue.json');
   assert.ok(!existsSync(hold) || readJson(hold).pid !== board.pid, 'no hold names the board');
   assert.equal((await stateOf(url)).queue, null);
+});
+
+// `run.mjs queue` from the kit checkout, as a process, in the board's
+// environment: its exit status, its JSON and all it printed.
+function runQueue(kit, claude) {
+  const result = spawnSync(process.execPath, [kit.script, 'queue'], { encoding: 'utf8', env: kitEnv(kit, claude) });
+  return { status: result.status, output: JSON.parse(result.stdout || 'null'), report: `${result.stdout}${result.stderr}` };
+}
+
+// The review of the queue's runs: the worktree's change committed there and
+// merged into main, and the kit checkout the board reads brought to it.
+function reviewQueue(kit) {
+  const worktree = join(kit.target, 'worktree');
+  git(worktree, 'add', '-A');
+  git(worktree, 'commit', '-q', '--allow-empty', '-m', 'the review of the runs');
+  git(worktree, 'push', '-q', 'origin', 'HEAD:main');
+  git(kit.dir, 'pull', '-q', '--ff-only', 'origin', 'main');
+}
+
+// What the state says the queue passes over, by --cases list.
+const passedOverOf = (state) => Object.fromEntries([...state.batches, ...state.assisted].map((run) => [run.cases.join(','), run.passedOver?.reason ?? null]));
+// A repo's commit and every change in it, ignored files too.
+const repoState = (dir) => ({ head: git(dir, 'rev-parse', 'HEAD'), status: git(dir, 'status', '--porcelain', '--ignored') });
+
+test('the state marks each batch the queue passes over and why, a retry makes a failed one eligible without writing to the repo, and the queue then runs it', async (t) => {
+  const cases = [caseFile('a', { order: 1 }), caseFile('b', { order: 2 }), caseFile('c', { order: 3, assisted: 'it reads the terminal' })];
+  const { kit, claude, url } = await kitBoard(t, cases, () => ({
+    turns: [{ text: 'Done a.' }, { text: 'Done b.' }, { text: 'Done a again.' }],
+    judgements: [{ grade: fail }, { grade: pass }, { grade: pass }],
+  }));
+  const first = runQueue(kit, claude);
+  assert.equal(first.status, 0, first.report);
+  const [{ folder }] = first.output.runs;
+  reviewQueue(kit);
+
+  const before = await stateOf(url);
+
+  assert.deepEqual(passedOverOf(before), { a: 'failed', c: 'assisted' });
+  const [failed] = before.batches;
+  assert.deepEqual(failed.passedOver.lastRun, { date: readJson(join(folder, 'state.json')).createdAt, cases: ['a'], run: basename(folder) });
+  assert.match(before.assisted[0].passedOver.why, /it reads the terminal/);
+  const repos = [kit.dir, join(kit.target, 'worktree')].map(repoState);
+
+  const notFailed = await post(url, '/api/retry', { cases: 'c' });
+  const retried = await post(url, '/api/retry', { cases: 'a' });
+  const again = await post(url, '/api/retry', { cases: 'a' });
+
+  assert.equal(notFailed.status, 409, JSON.stringify(notFailed.body));
+  assert.equal(retried.status, 200, JSON.stringify(retried.body));
+  assert.deepEqual({ status: retried.body.status, run: retried.body.run, cases: retried.body.cases }, { status: 'retried', run: basename(folder), cases: ['a'] });
+  assert.equal(again.status, 409, 'a retried batch is eligible already');
+  assert.deepEqual([kit.dir, join(kit.target, 'worktree')].map(repoState), repos, 'a retry writes nothing to the repo');
+  assert.deepEqual(passedOverOf(await stateOf(url)), { a: null, c: 'assisted' });
+
+  const next = runQueue(kit, claude);
+
+  assert.equal(next.status, 0, next.report);
+  assert.deepEqual(next.output.runs.map((run) => run.cases), [['a']]);
+  assert.deepEqual(claude.sessions().map((call) => call.prompt), ['/a', '/b', '/a']);
 });
 
 test('the state shows a run stopped at the weekly threshold or on a rate-limit error, where, until when, and how it resumes', async (t) => {
@@ -1114,4 +1173,20 @@ test('the page offers the steps that close the review in their order, each showi
   assert.ok(card.indexOf('command.line') < card.indexOf('actionButton('), 'the commands come before the button that runs them');
   assert.match(card, /confirm: plan\.confirm/, 'which sends back the confirmation of what the step showed');
   assert.match(card, /command\.input/);
+});
+
+test('the page shows why the queue passes over a batch, and offers a failed one a retry that sends the batch\'s --cases list', async (t) => {
+  const run = makeRun(t, [caseFile('a', { order: 1 })]);
+  commitKit(run);
+  const gh = fakeGh(run.root, []);
+  const { output } = await startBoard(t, gh.env, '--cases-dir', run.casesDir);
+  const html = await (await fetch(output.url, { signal: AbortSignal.timeout(BOARD_WAIT) })).text();
+
+  const shown = html.match(/function passedOverItem\([\s\S]*?\n\}/)?.[0];
+  assert.ok(shown, 'one function draws why the queue passes a run over');
+  assert.match(shown, /passedOver\.why/, 'it shows the reason the state gives');
+  assert.match(shown, /reason === 'failed'/, 'and a retry for a failed batch alone');
+  assert.match(shown, /call\('retry', \{ body: \{ cases: run\.cases\.join\(','\) \} \}\)/, 'which sends its --cases list to the retry endpoint');
+  const card = html.match(/function runCard\([\s\S]*?\n\}/)?.[0];
+  assert.match(card, /passedOverItem\(run\)/, 'each batch and assisted run shows it');
 });

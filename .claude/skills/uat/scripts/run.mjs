@@ -41,7 +41,8 @@
 // the person starts one batch as an unattended run at a ref, main by default,
 // in the queue's worktree, or the queue with no cut-off, and asks the queue to
 // stop after the current case. Each is a detached process that outlives it.
-// It needs no --run either.
+// It marks each batch the queue would pass over, with why, and retries one
+// whose last run did not pass, as retry does. It needs no --run either.
 //
 // queue is the UAT queue: it runs every due batch, in the order status gives,
 // as an unattended run with the auto of its own worktree at origin/main
@@ -913,7 +914,8 @@ function pauseOf(runDir, launched, running) {
 }
 
 // The UAT board: a page on the loopback address, on --port or a free port,
-// that shows the state of UAT as `status` derives it, the runs under way in
+// that shows the state of UAT as `status` derives it, with each batch the
+// queue would pass over and why (markPassedOver), the runs under way in
 // UAT_TARGET and the queue under way there, and starts runs: one batch at a
 // ref, or the UAT queue. It prints its address and serves until it is
 // stopped. Its endpoints:
@@ -922,6 +924,9 @@ function pauseOf(runDir, launched, running) {
 //   POST /api/start   { cases: "a,b", ref?: "main" }: one batch, as an unattended run
 //   POST /api/queue   {}: the UAT queue, with no cut-off
 //   POST /api/stop    {}: the queue under way stops after the current case
+//   POST /api/retry   { cases: "a,b" }: the batch, which the queue passes over
+//                     as its last run did not pass, is retried (retry), so
+//                     the next queue runs it
 //   GET  /api/log     ?run=<run folder name>&from=<byte>: a run's log from there,
 //                     or with ?queue=yes instead of run, the queue's own log
 //   GET  /api/review  the morning review: every case of every unreviewed run,
@@ -948,10 +953,11 @@ async function board(options) {
   const readState = () => {
     const { issues, error } = lookUpIssues();
     const state = stateAtCommit(casesDir, issues);
+    const marked = markPassedOver(target, state);
     return {
       ...state,
-      batches: state.batches.map(withUatLine),
-      assisted: state.assisted.map(withUatLine),
+      batches: marked.batches.map(withUatLine),
+      assisted: marked.assisted.map(withUatLine),
       ...(error === undefined ? {} : { issuesError: error }),
       runs: target ? runsUnderWay(target) : [],
       reported: reportedRuns(target),
@@ -965,6 +971,7 @@ async function board(options) {
     'POST /api/start': (body) => startBatch(target, body),
     'POST /api/queue': () => startQueue(target),
     'POST /api/stop': () => requestStop(target),
+    'POST /api/retry': (body) => retryBatch(target, stateAtCommit(casesDir, null), body),
     'GET /api/log': (query) => runLog(target, query),
     'GET /api/review': () => reviewUnreviewed(target),
     'POST /api/close': (body) => closeStep({ night: () => closingNight(target, cachedIssues()), closedRun: (name) => closedRun(target, name) }, body),
@@ -1005,16 +1012,24 @@ function fetchRef(ref) {
   return git(kitRoot, ['rev-parse', '--verify', 'FETCH_HEAD^{commit}']);
 }
 
+// The batch a board request names as "cases", its --cases list, as a string
+// such as "a,b" or a list of case ids: the ids, or a refusal that names the
+// request, `what`.
+function casesOf(body, what) {
+  const cases = typeof body.cases === 'string' ? body.cases.split(',') : body.cases;
+  if (!Array.isArray(cases) || cases.length === 0 || !cases.every((id) => typeof id === 'string' && CASE_ID.test(id))) {
+    throw refused(400, `${what} names its batch as "cases", its --cases list, such as "a,b"`);
+  }
+  return cases;
+}
+
 // Starts one batch, `cases`, as an unattended run at `ref`, main when none is
 // given: in the queue's worktree brought to that ref, in a new run folder
 // under `target`, as a detached process (launch.mjs) that outlives the board.
 // The board holds `target` until the run's launch record names it, so that no
 // queue starts in between.
 function startBatch(target, body) {
-  const cases = typeof body.cases === 'string' ? body.cases.split(',') : body.cases;
-  if (!Array.isArray(cases) || cases.length === 0 || !cases.every((id) => typeof id === 'string' && CASE_ID.test(id))) {
-    throw refused(400, 'a start names its batch as "cases", its --cases list, such as "a,b"');
-  }
+  const cases = casesOf(body, 'a start');
   const ref = body.ref === undefined || body.ref === '' ? 'main' : body.ref;
   if (typeof ref !== 'string' || !REF_NAME.test(ref)) throw refused(400, `"ref" names a branch or tag of origin, not ${JSON.stringify(body.ref)}`);
   readyToStart(target, 'auto');
@@ -1092,6 +1107,43 @@ function requestStop(target) {
   if (!target || !queueHold(target)) throw new Refused('no UAT queue is under way, so there is nothing to stop: a batch started on its own runs to its end');
   writeJson(join(target, STOP_FILE), { at: new Date(now()).toISOString() });
   return { status: 'stop-requested', message: 'the queue starts no new case: the case under way finishes, and its run is left under way, for the next queue to resume' };
+}
+
+// The batches and the assisted runs of `state`, each with passedOver: why the
+// UAT queue passes it over, as it does (passOver), with the run folders in
+// `target`, or null when the queue runs it. For a batch whose last run did
+// not pass, that run: its date, its issue, the cases that did not pass, and
+// the name of its run folder, or null when it is not in `target`. A retry
+// from the board, by the batch's --cases list, makes it eligible again.
+// `state` is the board's, from the ledger this checkout holds, which the
+// queue reads at origin/main: once a review merges, the board agrees with
+// the queue when this checkout has pulled main.
+function markPassedOver(target, state) {
+  const passedOver = new Map(passOver(target, state, () => 'retry it with Retry this batch').map(({ paste, reason, why, lastRun }) => {
+    if (!lastRun) return [paste, { reason, why }];
+    const { folder, ...run } = lastRun;
+    return [paste, { reason, why, lastRun: { ...run, run: folder === null ? null : basename(folder) } }];
+  }));
+  const marked = (run) => ({ ...run, passedOver: passedOver.get(run.paste) ?? null });
+  return { batches: state.batches.map(marked), assisted: state.assisted.map(marked) };
+}
+
+// Retries the batch `cases`, its --cases list, which the UAT queue passes
+// over as its last run did not pass: records the retry in that run's folder
+// in `target`, as `retry` does, so the next queue runs the batch again. It
+// writes nothing to the repo.
+function retryBatch(target, state, body) {
+  const paste = `--cases ${casesOf(body, 'a retry').join(',')}`;
+  const named = (run) => run.paste === paste;
+  if (state.assisted.some(named)) throw new Refused(`${paste} is assisted: the queue never runs it, so a retry cannot make it eligible. Conduct it through /uat`);
+  const batch = state.batches.find(named);
+  if (!batch) throw new Refused(`no due batch is ${paste}, so there is nothing to retry`);
+  if (!batch.failedRun) throw new Refused(`the queue does not pass over ${paste}: it runs it, as no run of it that did not pass waits for a retry`);
+  const lastRun = unretriedFailure(target, batch);
+  if (!lastRun) throw new Refused(`the last run of ${paste}, on ${batch.failedRun.date}, is retried already: the next queue runs it`);
+  if (!lastRun.folder) throw new Refused(`${noRunFolder(target)}, so there is nowhere to record a retry of ${paste}: change one of its cases to run it again`);
+  const retried = retryRun(lastRun.folder);
+  return { ...retried, run: basename(lastRun.folder), folder: lastRun.folder };
 }
 
 // The log of the run `run`, a run folder directly in `target`, or with
@@ -1253,8 +1305,10 @@ function clean(options) {
 // fingerprint of one of the cases it ran changes. It applies to that run
 // alone, so a retry whose run fails again needs a retry of its own.
 const RETRY_FILE = 'retry.json';
-function retry(options) {
-  const runDir = resolve(options.run);
+const retry = (options) => print(retryRun(resolve(options.run)));
+
+// Records the retry of the run in `runDir`, and returns what retry prints.
+function retryRun(runDir) {
   const state = loadState(runDir);
   if (!existsSync(paths(runDir).summary)) {
     throw new Refused(`the run in ${runDir} has not finished, as its report has not run: the queue resumes it, so it needs no retry`);
@@ -1262,7 +1316,7 @@ function retry(options) {
   const notPassed = state.cases.filter((id) => state.results[id] && state.results[id].verdict !== 'Pass' && state.results[id].verdict !== SKIPPED);
   if (notPassed.length === 0) throw new Refused(`every case the run in ${runDir} ran passed: there is nothing to retry`);
   writeJson(join(runDir, RETRY_FILE), { at: new Date(now()).toISOString() });
-  print({ status: 'retried', run: runDir, cases: notPassed });
+  return { status: 'retried', run: runDir, cases: notPassed };
 }
 
 // What the UAT queue keeps under UAT_TARGET: its worktree, on its branch, its
@@ -1651,22 +1705,35 @@ function runFolderDated(target, date) {
   return runFolders(target).find((folder) => readJsonOrNull(paths(folder).state)?.createdAt === date) ?? null;
 }
 
-// Each run of `state`, as `status --json` prints it in the queue's worktree,
-// that the queue passes over, with why: a batch whose last run did not pass,
-// unless that run was retried, then each assisted run, which only runs with a
-// person. `script` is the run.mjs whose retry line it gives.
-function passOver(target, script, state) {
+// The last run of `batch`, as `status --json` lists it, for which the UAT
+// queue passes the batch over: its failedRun, with the run folder in `target`
+// dated as that run is, or null when the folder is not there, unless that run
+// was retried. Null when the queue does not pass the batch over for its run.
+function unretriedFailure(target, batch) {
+  const run = batch.failedRun;
+  if (!run) return null;
+  const folder = target ? runFolderDated(target, run.date) : null;
+  if (folder && existsSync(join(folder, RETRY_FILE))) return null;
+  return { ...run, folder };
+}
+
+// Why the run folder of a batch's last run, as unretriedFailure finds it in
+// `target`, is not found.
+const noRunFolder = (target) => (target ? `its run folder is not in ${target}` : 'UAT_TARGET is not set, so its run folder cannot be found');
+
+// Each run of `state`, as `status --json` prints it, that the queue passes
+// over, with why: a batch whose last run did not pass, unless that run was
+// retried, then each assisted run, which only runs with a person. `retryHow`
+// says how to retry a run, given its folder in `target`.
+function passOver(target, state, retryHow) {
   const failed = state.batches.flatMap((batch) => {
-    const run = batch.failedRun;
-    if (!run) return [];
-    const folder = runFolderDated(target, run.date);
-    if (folder && existsSync(join(folder, RETRY_FILE))) return [];
-    const reported = run.issue === undefined ? '' : `, reported in #${run.issue}`;
-    const how = folder
-      ? `retry it with \`node ${script} retry --run ${folder}\`, or change one of its cases`
-      : `its run folder is not in ${target}, so change one of its cases to run it again`;
-    const why = `its last run, on ${run.date}${reported}, did not pass (${run.cases.join(', ')}), and none of the cases it ran has changed since: ${how}`;
-    return [{ cases: batch.cases, paste: batch.paste, reason: 'failed', lastRun: { ...run, folder }, why }];
+    const lastRun = unretriedFailure(target, batch);
+    if (!lastRun) return [];
+    const { folder } = lastRun;
+    const reported = lastRun.issue === undefined ? '' : `, reported in #${lastRun.issue}`;
+    const how = folder ? `${retryHow(folder)}, or change one of its cases` : `${noRunFolder(target)}, so change one of its cases to run it again`;
+    const why = `its last run, on ${lastRun.date}${reported}, did not pass (${lastRun.cases.join(', ')}), and none of the cases it ran has changed since: ${how}`;
+    return [{ cases: batch.cases, paste: batch.paste, reason: 'failed', lastRun, why }];
   });
   const assisted = state.assisted.map((group) => ({
     cases: group.cases,
@@ -1770,7 +1837,7 @@ async function runQueue(target, options, thresholds, stopAt) {
     throw new Refused(`status failed in the queue's worktree ${worktree}, so no batch ran: ${(listed.stdout || listed.stderr).trim()}. Fix what it names on main, then run queue again`);
   }
   const state = JSON.parse(listed.stdout);
-  const batchesPassedOver = passOver(target, script, state);
+  const batchesPassedOver = passOver(target, state, (folder) => `retry it with \`node ${script} retry --run ${folder}\``);
   passedOver.push(...batchesPassedOver);
   for (const entry of passedOver) process.stderr.write(`queue: passes over ${entry.paste}: ${entry.why}\n`);
   const skipped = new Set(batchesPassedOver.map((entry) => entry.paste));
