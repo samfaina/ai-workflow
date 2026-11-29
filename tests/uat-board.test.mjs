@@ -731,7 +731,7 @@ const runs = 'its check passes';
 const quotes = 'it quotes the plan';
 const reviewCases = [
   caseFile('clean', { order: 1, assertions: [holdsHello] }),
-  caseFile('uncited', { order: 2, assertions: [holdsHello, { judge: explains }, { judge: names }] }),
+  caseFile('uncited', { order: 2, assertions: [holdsHello, { judge: explains }, { judge: names }, { judge: quotes }] }),
   caseFile('failed', { order: 3, assertions: [{ file: 'missing.md' }] }),
   caseFile('drifted', { order: 4 }),
   caseFile('reset', { order: 5 }),
@@ -748,6 +748,7 @@ test('the review holds the cases of every unreviewed run, first each that needs 
     { case: 'uncited', grades: passing('The skill explained itself.', [
       { criterion: explains, result: 'pass', evidence: 'it looked right' },
       { criterion: names, result: 'pass', evidence: 'docs/notes.md holds the note, at no line named' },
+      { criterion: quotes, result: 'pass', evidence: 'the plan looked "fine"' },
     ]) },
     { case: 'failed', grades: { verdict: 'Fail', line: 'The skill never wrote missing.md.', judge: [], findings: [{ kind: 'skill', text: 'the skill stops before it writes' }, { kind: 'environment', text: 'the clone was slow' }] } },
     { case: 'drifted', drift: true, grades: passing('Done, after a question the case did not hold.') },
@@ -796,7 +797,7 @@ test('the review holds the cases of every unreviewed run, first each that needs 
     look: ['not-passed'],
   });
   assert.deepEqual(byId.uncited.criteria[0], { criterion: explains, result: 'pass', evidence: 'it looked right', cited: false });
-  assert.deepEqual(byId.uncited.criteria.map((criterion) => criterion.cited), [false, false], 'a file named without its line cites nothing');
+  assert.deepEqual(byId.uncited.criteria.map((criterion) => criterion.cited), [false, false, false], 'a file named without its line, or a quote of one word, cites nothing');
   assert.deepEqual(byId.cited.criteria.map((criterion) => criterion.cited), [true, true, true, true], "a quote, a file and line, a command's output, a typographic quote");
   assert.deepEqual([byId.drifted.drift, byId.reset.resets, byId.reset.ref], [1, 1, 'feature/x']);
   assert.deepEqual([byId.skipped.verdict, byId.skipped.line, byId.skipped.assertions], ['Not run', 'An assisted case, which only runs with a person.', []]);

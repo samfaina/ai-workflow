@@ -323,7 +323,7 @@ const LOOK = {
   'not-passed': () => 'It did not pass.',
   drift: (entry) => `Its run added ${plural(entry.drift, 'question')} the case did not hold.`,
   reset: (entry) => `Its step was reset ${entry.resets === 1 ? 'once' : `${entry.resets} times`} and run again.`,
-  'uncited-evidence': () => 'A criterion\'s evidence cites nothing a reader can check: no quote, and no file.',
+  'uncited-evidence': () => 'A criterion\'s evidence cites nothing a reader can check: no quote of three words or more, no command output, and no file and line.',
 };
 
 // A list under `title`, or nothing when it has no item.
