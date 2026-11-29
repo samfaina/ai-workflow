@@ -15,6 +15,22 @@ export const runScript = join(skillDir, 'scripts', 'run.mjs');
 
 export const EXIT_UNRECOGNIZED = 3;
 
+// The Windows user environment, which the board, the queue and auto read each
+// UAT variable missing from their own environment from
+// (user-environment.mjs), faked: the JSON file UAT_USER_ENVIRONMENT names
+// stands in for it, on every platform. No test reads the real one: each test
+// process, and all it starts, has an empty fake, unless a test writes its own
+// with fakeUserEnvironment.
+process.env.UAT_USER_ENVIRONMENT = join(repoRoot, 'tests', 'uat-no-user-environment.json');
+
+// A fake user environment in `root` that holds `variables`, as the
+// environment entry that names it.
+export function fakeUserEnvironment(root, variables) {
+  const file = join(root, 'user-environment.json');
+  writeFileSync(file, JSON.stringify(variables));
+  return { UAT_USER_ENVIRONMENT: file };
+}
+
 export function tempDir(t) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'uat-')));
   t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));

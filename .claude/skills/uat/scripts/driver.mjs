@@ -801,6 +801,8 @@ function runStep(run, uatCase, brief) {
 
 // The quota thresholds, in percent of each window, from the flags or else the
 // environment. No default is committed, so a run without both does not start.
+// A refusal repeats a flag's value, and never a variable's, which may have
+// come from the user environment (user-environment.mjs).
 // `command` names the command that needs them in the refusal: auto, or the
 // queue that passes them on to each auto it starts.
 const THRESHOLDS = [
@@ -808,17 +810,22 @@ const THRESHOLDS = [
   { window: 'seven_day', option: 'max-weekly', variable: 'UAT_MAX_WEEKLY' },
 ];
 export function thresholdsOf(options, command = 'auto') {
-  const passed = THRESHOLDS.map((threshold) => ({ ...threshold, given: options[threshold.option] ?? process.env[threshold.variable] ?? '' }));
+  const passed = THRESHOLDS.map((threshold) => {
+    const flag = options[threshold.option];
+    return { ...threshold, given: flag ?? process.env[threshold.variable] ?? '', fromFlag: flag !== undefined };
+  });
   const missing = passed.filter(({ given }) => given === '');
   if (missing.length > 0) {
     const ways = missing.map(({ option, variable }) => `--${option} <pct> or ${variable}`).join(', and ');
     throw new Refused(`${command} needs a quota threshold for each window, in percent of it, and commits no default: pass ${ways}`);
   }
   const thresholds = {};
-  for (const { window, option, variable, given } of passed) {
+  for (const { window, option, variable, given, fromFlag } of passed) {
     const pct = Number(given);
     if (!/^\d+(\.\d+)?$/.test(given.trim()) || !(pct > 0 && pct <= 100)) {
-      throw new Refused(`--${option} (or ${variable}) is a percent of the window, above 0 and at most 100, not ${given}`);
+      throw new Refused(
+        fromFlag ? `--${option} (or ${variable}) is a percent of the window, above 0 and at most 100, not ${given}` : `${variable} (or --${option}) holds no percent of the window, above 0 and at most 100`,
+      );
     }
     thresholds[window] = pct;
   }

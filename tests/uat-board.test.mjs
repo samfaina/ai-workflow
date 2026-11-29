@@ -10,7 +10,8 @@ import { basename, dirname, join } from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 
-import { caseFile, fakeClaude, fakeGh, FIXED_TIME, fixedTimePlus, git, injectedClock, jsonLinesOf, makeQueueKit, makeRun, runScript, tempDir, timesIn } from './uat-fixtures.mjs';
+import { USER_VARIABLES } from '../.claude/skills/uat/scripts/user-environment.mjs';
+import { caseFile, fakeClaude, fakeGh, fakeUserEnvironment, FIXED_TIME, fixedTimePlus, git, injectedClock, jsonLinesOf, makeQueueKit, makeRun, runScript, tempDir, timesIn } from './uat-fixtures.mjs';
 
 // Makes the folder that holds the cases a git repo, as the kit is, with one
 // commit, so the board can read its release tags.
@@ -324,8 +325,11 @@ const valueOf = (call, flag) => call.args[call.args.indexOf(flag) + 1];
 // a turn to wait for. With `at`, the board, the runs it starts and the fakes
 // read a fixed clock that reads `at` until the test moves it: a wait for the
 // five-hour window then lasts until the test asks for a stop. `env` adds to
-// the board's environment, which the runs it starts inherit.
-async function kitBoard(t, cases, script, { at, issues = [], env = {} } = {}) {
+// the board's environment, which the runs it starts inherit. With
+// `userEnvironment`, the board is one started before the UAT variables were
+// set: its own environment holds none, and the fake user environment holds
+// its clone, its UAT_TARGET and these variables.
+async function kitBoard(t, cases, script, { at, issues = [], env = {}, userEnvironment } = {}) {
   // The kit's temp folder goes last, once each run left alive when a test
   // fails is killed: the hooks of a test run in the order they were added, so
   // the folder's own would go first, with the launch records that name the
@@ -345,7 +349,13 @@ async function kitBoard(t, cases, script, { at, issues = [], env = {} } = {}) {
   const held = join(kit.root, 'held');
   const clock = at === undefined ? null : injectedClock(kit, {}, at);
   const claude = fakeClaude({ ...kit, clock }, script(held));
-  const { output, child } = await startBoardFrom(t, kit.script, { ...kitEnv(kit, claude, issues), ...env });
+  const boardEnv = { ...kitEnv(kit, claude, issues), ...env };
+  if (userEnvironment) {
+    const variables = { UAT_SOURCE: kit.source, UAT_TARGET: kit.target, ...userEnvironment };
+    for (const name of USER_VARIABLES) delete boardEnv[name];
+    Object.assign(boardEnv, fakeUserEnvironment(kit.root, variables));
+  }
+  const { output, child } = await startBoardFrom(t, kit.script, boardEnv);
   board = child;
   return { kit, claude, held, url: output.url, board, ghCalls: () => jsonLinesOf(join(kit.root, 'fake-gh', 'calls.jsonl')) };
 }
@@ -467,6 +477,51 @@ test('a start launches one batch at main, as a detached unattended run in the qu
   assert.deepEqual(Object.values(readJson(join(folder, 'state.json')).results).map((result) => result.verdict), ['Pass', 'Pass']);
   assert.ok(existsSync(join(folder, 'summary.md')), 'the run finished with its report');
   assert.match(readFileSync(join(folder, 'run.log'), 'utf8'), /"status": "done"/);
+});
+
+// What the user environment holds beside the clone and UAT_TARGET, for a
+// board started before they were set: values no answer or log may hold.
+const FROM_THE_USER_ENVIRONMENT = { UAT_MAX_FIVE_HOUR: '87.25', UAT_MAX_WEEKLY: '76.75', UAT_GH_TOKEN: 'token-from-the-user-environment' };
+
+// Fails when any of `texts` holds a value of FROM_THE_USER_ENVIRONMENT.
+function assertHoldsNoUserValue(texts) {
+  for (const [name, value] of Object.entries(FROM_THE_USER_ENVIRONMENT)) {
+    for (const text of texts) assert.ok(!text.includes(value), `${name}'s value in ${text.slice(0, 200)}`);
+  }
+}
+
+// The thresholds and the token the case session of `call` started with.
+const userValuesOf = (call) => ({ UAT_MAX_FIVE_HOUR: call.env.UAT_MAX_FIVE_HOUR, UAT_MAX_WEEKLY: call.env.UAT_MAX_WEEKLY, UAT_GH_TOKEN: call.env.GH_TOKEN });
+
+test('a board started before the UAT variables were set reads them from the user environment, starts a batch, and the run gets them, though no answer or log holds them', async (t) => {
+  const { claude, url } = await kitBoard(t, [caseFile('a', { order: 1 })], () => ({ turns: [{ text: 'Done a.' }], judgements: [{ grade: pass }] }), {
+    userEnvironment: FROM_THE_USER_ENVIRONMENT,
+  });
+
+  const started = await post(url, '/api/start', { cases: 'a' });
+
+  assert.equal(started.status, 200, JSON.stringify(started.body));
+  const launched = await ended(started.body.folder);
+  const runLog = readFileSync(join(started.body.folder, 'run.log'), 'utf8');
+  assert.equal(launched.exit, 0, runLog);
+  assert.deepEqual(claude.sessions().map(userValuesOf), [FROM_THE_USER_ENVIRONMENT]);
+  assertHoldsNoUserValue([JSON.stringify(started.body), JSON.stringify(await stateOf(url)), runLog]);
+});
+
+test('a board started before the UAT variables were set reads them from the user environment, starts the queue, and its runs get them, though no answer or log holds them', async (t) => {
+  const { kit, claude, url } = await kitBoard(t, [caseFile('a', { order: 1 })], () => ({ turns: [{ text: 'Done a.' }], judgements: [{ grade: pass }] }), {
+    userEnvironment: FROM_THE_USER_ENVIRONMENT,
+  });
+
+  const started = await post(url, '/api/queue');
+
+  assert.equal(started.status, 200, JSON.stringify(started.body));
+  await until(() => !existsSync(join(kit.target, 'queue.json')), 'the end of the queue');
+  const queueLog = readFileSync(join(kit.target, 'queue.log'), 'utf8');
+  assert.match(queueLog, /"status": "done"/);
+  assert.deepEqual(claude.sessions().map(userValuesOf), [FROM_THE_USER_ENVIRONMENT]);
+  const [folder] = readdirSync(kit.target).filter((name) => /^\d{8}-a$/.test(name));
+  assertHoldsNoUserValue([JSON.stringify(started.body), JSON.stringify(await stateOf(url)), queueLog, readFileSync(join(kit.target, folder, 'run.log'), 'utf8')]);
 });
 
 test('a start at another ref runs the batch in the worktree brought to that ref, the state shows its ref, and a ref origin lacks is refused', async (t) => {
