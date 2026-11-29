@@ -38,6 +38,7 @@ import { fileURLToPath } from 'node:url';
 
 import { asJson, judgement, section } from './claude.mjs';
 import { now } from './clock.mjs';
+import { readJson } from './json-file.mjs';
 import { Refused } from './refused.mjs';
 
 const scriptsDir = dirname(fileURLToPath(import.meta.url));
@@ -66,7 +67,6 @@ function parseArgs(args) {
   return options;
 }
 
-const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'));
 const labelsOf = (question) => (question.options ?? []).map((option) => option.label);
 
 function askPrompt(uatCase, questions) {

@@ -17,10 +17,11 @@
 //
 // Exit codes: 0 reported, 2 usage or missing step, 3 unrecognized log format.
 
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 
 import { now } from './clock.mjs';
+import { readJson, writeJson } from './json-file.mjs';
 import { logFolder } from './log-folder.mjs';
 
 const EXIT_USAGE = 2;
@@ -31,7 +32,6 @@ const TOOL_ERROR_LIMIT = 300;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const print = (value) => process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
-const writeJson = (file, value) => writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`);
 
 class UnrecognizedLog extends Error {}
 
@@ -57,7 +57,7 @@ function parseArgs(mode, args) {
 function loadStep(stepDir) {
   const file = join(stepDir ?? '', 'step.json');
   if (!stepDir || !existsSync(file)) usage(`no step.json in ${stepDir}`);
-  return JSON.parse(readFileSync(file, 'utf8'));
+  return readJson(file);
 }
 
 function checkEntry(entry, file) {
@@ -209,7 +209,7 @@ function pending(session, since, shown) {
 
 function loadShown(stepDir) {
   const file = join(stepDir, 'watch.json');
-  return new Set(existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')).shown : []);
+  return new Set(existsSync(file) ? readJson(file).shown : []);
 }
 
 async function watch(options) {

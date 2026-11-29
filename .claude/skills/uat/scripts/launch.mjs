@@ -10,11 +10,12 @@
 // It also reads a run's log for the board, a part at a time (readLog).
 
 import { spawn } from 'node:child_process';
-import { closeSync, linkSync, openSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, openSync, readSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { now } from './clock.mjs';
+import { writeJson } from './json-file.mjs';
 
 // What a launched run keeps in its run folder: how it was started, and its log.
 export const LAUNCH_FILE = 'launch.json';
@@ -28,37 +29,6 @@ export const launchScript = fileURLToPath(import.meta.url);
 // process `pid`.
 export const launchRecord = ({ by, ref, commit }, pid) => ({ by, ref, commit, pid, startedAt: new Date(now()).toISOString() });
 
-const recordText = (record) => `${JSON.stringify(record, null, 2)}\n`;
-
-// Writes `record` to `file` whole, so that a reader never finds it empty or
-// half written, as one that reads while the file is being written does on
-// Linux: it is written to a draft of its own, which then takes `file`'s name.
-// With `exclusive`, it is refused with EEXIST when `file` is already there.
-export function writeRecord(file, record, { exclusive = false } = {}) {
-  const draft = `${file}.${process.pid}.draft`;
-  writeFileSync(draft, recordText(record));
-  try {
-    if (exclusive) linkSync(draft, file);
-    else replaceFile(draft, file);
-  } finally {
-    rmSync(draft, { force: true });
-  }
-}
-
-// Renames `from` over `to`. On Windows the rename is refused for a moment
-// while another process has `to` open, so it is tried again.
-function replaceFile(from, to) {
-  for (let attempt = 1; ; attempt += 1) {
-    try {
-      renameSync(from, to);
-      return;
-    } catch (error) {
-      if (process.platform !== 'win32' || !['EPERM', 'EACCES', 'EBUSY'].includes(error.code) || attempt === 50) throw error;
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
-    }
-  }
-}
-
 // Runs `auto` from `script` in the run folder `folder`, as a process whose
 // output goes to the folder's log, and resolves with its exit code. The folder
 // records how the run was started, `how`, and the process that holds it, and
@@ -68,14 +38,14 @@ export function launchAuto({ script, cwd, folder, args, how }) {
   const child = spawn(process.execPath, [script, 'auto', '--run', folder, ...args], { cwd, stdio: ['ignore', log, log], windowsHide: true });
   const launchFile = join(folder, LAUNCH_FILE);
   const launched = launchRecord(how, child.pid);
-  writeRecord(launchFile, launched);
+  writeJson(launchFile, launched);
   return new Promise((resolvePromise) => {
     let settled = false;
     const settle = (exit) => {
       if (settled) return;
       settled = true;
       closeSync(log);
-      writeRecord(launchFile, { ...launched, endedAt: new Date(now()).toISOString(), exit });
+      writeJson(launchFile, { ...launched, endedAt: new Date(now()).toISOString(), exit });
       resolvePromise(exit);
     };
     child.on('error', () => settle(1));
@@ -90,7 +60,7 @@ export function launchDetached(launch) {
   const child = spawn(process.execPath, [launchScript, JSON.stringify(launch)], { cwd: launch.cwd, detached: true, stdio: 'ignore', windowsHide: true });
   child.unref();
   try {
-    writeRecord(join(launch.folder, LAUNCH_FILE), launchRecord(launch.how, child.pid), { exclusive: true });
+    writeJson(join(launch.folder, LAUNCH_FILE), launchRecord(launch.how, child.pid), { exclusive: true });
   } catch (error) {
     if (error.code !== 'EEXIST') throw error;
   }
