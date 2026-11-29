@@ -72,7 +72,8 @@ import { refused, serveBoard } from './board.mjs';
 import { CUT_OFF, cutOffAt, now, STOP_REASONS, stopReason } from './clock.mjs';
 import { auto, needsGitHub, PAUSE_FILE, QUOTA_STOPS, requirePwsh, thresholdsOf } from './driver.mjs';
 import { caseFileOf, fingerprint, fixtureFile, readCase, skillFolderOf } from './fingerprint.mjs';
-import { LAUNCH_FILE, launchAuto, launchDetached, LOG_FILE, readLog, writeRecord } from './launch.mjs';
+import { readJson, readJsonOrNull, writeJson } from './json-file.mjs';
+import { LAUNCH_FILE, launchAuto, launchDetached, LOG_FILE, readLog } from './launch.mjs';
 import { logFolder } from './log-folder.mjs';
 import { Refused } from './refused.mjs';
 
@@ -85,8 +86,6 @@ const EXIT_DUE = 3;
 const IDENTITY = { GIT_AUTHOR_NAME: 'uat', GIT_AUTHOR_EMAIL: 'uat@local', GIT_COMMITTER_NAME: 'uat', GIT_COMMITTER_EMAIL: 'uat@local' };
 
 const print = (value) => process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
-const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'));
-const writeJson = (file, value) => writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`);
 
 function usage(message) {
   process.stderr.write(`${message}\n`);
@@ -895,15 +894,6 @@ function pauseOf(runDir, launched, running) {
   return { waiting, stopped: { reason: pause.reason, what: pause.what, at: pause.at, resetsAt: pause.resetsAt ?? null, resume } };
 }
 
-// The JSON in `file`, or null when there is none or it does not parse.
-function readJsonOrNull(file) {
-  try {
-    return readJson(file);
-  } catch {
-    return null;
-  }
-}
-
 // The UAT board: a page on the loopback address, on --port or a free port,
 // that shows the state of UAT as `status` derives it, the runs under way in
 // UAT_TARGET and the queue under way there, and starts runs: one batch at a
@@ -1040,7 +1030,7 @@ function startQueue(target) {
   }
   child.unref();
   const startedAt = new Date(now()).toISOString();
-  writeRecord(join(target, QUEUE_FILE), { pid: child.pid, startedAt });
+  writeJson(join(target, QUEUE_FILE), { pid: child.pid, startedAt });
   return { status: 'started', pid: child.pid, startedAt, log: join(target, QUEUE_LOG) };
 }
 
@@ -1320,7 +1310,7 @@ function holdTarget(target, again = 'run queue again once it ends') {
   if (held) throw new Refused(`another UAT queue is under way in ${target} (process ${held.pid}, started at ${held.startedAt}): ${again}`);
   rmSync(file, { force: true });
   try {
-    writeFileSync(file, `${JSON.stringify({ pid: process.pid, startedAt: new Date(now()).toISOString() }, null, 2)}\n`, { flag: 'wx' });
+    writeJson(file, { pid: process.pid, startedAt: new Date(now()).toISOString() }, { exclusive: true });
   } catch (error) {
     if (error.code !== 'EEXIST') throw error;
     throw new Refused(`another UAT queue started in ${target} at the same moment: ${again}`);

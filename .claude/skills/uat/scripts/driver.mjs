@@ -52,6 +52,7 @@ import { asJson, claude, claudeCommand, judgement, section, tail } from './claud
 import { now, STOP_REASONS, stopReason } from './clock.mjs';
 import { readCase } from './fingerprint.mjs';
 import { githubRepo } from './github-repo.mjs';
+import { readJson, writeJson } from './json-file.mjs';
 import { Refused } from './refused.mjs';
 import { callsOf } from './shell-commands.mjs';
 
@@ -76,9 +77,6 @@ const ENDED_FILE = 'ended.txt';
 const ASK_HOOK_TIMEOUT_S = 300;
 // The liveness check's SessionStart hook only writes a file.
 const LIVE_HOOK_TIMEOUT_S = 30;
-
-const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'));
-const writeJson = (file, value) => writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`);
 
 // One command of a script beside this one, as a process. A refusal stops the
 // run with the command's own message.
