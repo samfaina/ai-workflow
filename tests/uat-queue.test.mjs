@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync,
 import { basename, dirname, join } from 'node:path';
 import test from 'node:test';
 
-import { caseFile, fakeClaude, fakeGh, git, makeQueueKit } from './uat-fixtures.mjs';
+import { caseFile, fakeClaude, fakeGh, git, injectedClock, makeQueueKit } from './uat-fixtures.mjs';
 
 // The environment a queue runs in: the fake claude replaying `script`, the
 // fake gh, and the kit's source and target.
@@ -239,13 +239,6 @@ function startQueue(kit, env, ...args) {
       resolve({ status, output, report: `${stdout}${stderr}` });
     });
   });
-}
-
-// The clock the queue and the runs it starts read, injected through
-// UAT_CLOCK: a file holding the time it is, which the test moves.
-function injectedClock(kit, env) {
-  const file = join(kit.root, 'clock');
-  return { env: { ...env, UAT_CLOCK: file }, set: (date) => writeFileSync(file, date.toISOString()) };
 }
 
 const prompts = (claude) => claude.sessions().map((call) => call.prompt);

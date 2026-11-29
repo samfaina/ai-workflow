@@ -9,7 +9,7 @@ import http from 'node:http';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 
-import { caseFile, fakeClaude, fakeGh, git, makeQueueKit, makeRun, runScript, tempDir } from './uat-fixtures.mjs';
+import { caseFile, fakeClaude, fakeGh, FIXED_TIME, fixedTimePlus, git, injectedClock, makeQueueKit, makeRun, runScript, tempDir } from './uat-fixtures.mjs';
 
 // Makes the folder that holds the cases a git repo, as the kit is, with one
 // commit, so the board can read its release tags.
@@ -320,8 +320,10 @@ const valueOf = (call, flag) => call.args[call.args.indexOf(flag) + 1];
 
 // The kit, its fakes and the board it serves. `script` gives the fake
 // claude's script from `held`, a file no one writes until the test does, for
-// a turn to wait for.
-async function kitBoard(t, cases, script) {
+// a turn to wait for. With `at`, the board, the runs it starts and the fakes
+// read a fixed clock that reads `at` until the test moves it: a wait for the
+// five-hour window then lasts until the test asks for a stop.
+async function kitBoard(t, cases, script, { at } = {}) {
   // The kit's temp folder goes last, once each run left alive when a test
   // fails is killed: the hooks of a test run in the order they were added, so
   // the folder's own would go first, with the launch records that name the
@@ -339,7 +341,9 @@ async function kitBoard(t, cases, script) {
     }
   });
   const held = join(kit.root, 'held');
-  const claude = fakeClaude(kit, script(held));
+  const clock = at === undefined ? null : injectedClock(kit, {});
+  clock?.set(at);
+  const claude = fakeClaude({ ...kit, clock }, script(held));
   const { output, child } = await startBoardFrom(t, kit.script, kitEnv(kit, claude));
   board = child;
   return { kit, claude, held, url: output.url, board };
@@ -543,22 +547,24 @@ test('while an unattended run is under way, a start of a batch or of the queue i
 });
 
 test('the board starts the UAT queue with no cut-off, the state shows its run waiting for the five-hour window and until when, and a stop ends it after the current case', async (t) => {
-  // Over the threshold of 90 the fakes set, for an hour.
-  const { kit, claude, url, board } = await kitBoard(t, [caseFile('a', { order: 1 }), caseFile('b', { order: 2, from: { case: 'a' } })], () => ({
-    turns: [{ text: 'Done a.', rateLimit: { five_hour: { utilization: 0.95, resetsIn: 3600 } } }, { text: 'Done b.' }],
-    judgements: [{ grade: pass }, { grade: pass }],
-  }));
+  // Over the threshold of 90 the fakes set, for an hour of a fixed clock: the
+  // run waits before b until the stop below ends the wait.
+  const { kit, claude, url, board } = await kitBoard(
+    t,
+    [caseFile('a', { order: 1 }), caseFile('b', { order: 2, from: { case: 'a' } })],
+    () => ({
+      turns: [{ text: 'Done a.', rateLimit: { five_hour: { utilization: 0.95, resetsIn: 3600 } } }, { text: 'Done b.' }],
+      judgements: [{ grade: pass }, { grade: pass }],
+    }),
+    { at: FIXED_TIME },
+  );
 
   const started = await post(url, '/api/queue');
 
   assert.equal(started.status, 200, JSON.stringify(started.body));
   assert.equal(started.body.status, 'started');
   const waiting = await waitingRun(url);
-  const resetsAt = Date.parse(waiting.waiting.until);
-  // The fake rounds resetsAt up to its second, so it can lie up to a second
-  // past an hour from now.
-  assert.ok(resetsAt > Date.now() + 3000 * 1000 && resetsAt <= Date.now() + 3601 * 1000,`until the window resets, in about an hour: ${waiting.waiting.until}`);
-  assert.equal(waiting.waiting.what, 'before case b');
+  assert.deepEqual(waiting.waiting, { until: fixedTimePlus(3600), what: 'before case b' }, 'until the window resets, an hour after the fixed time');
   assert.deepEqual({ by: waiting.by, ref: waiting.ref, alive: waiting.alive }, { by: 'queue', ref: 'main', alive: true });
   const { queue } = await stateOf(url);
   assert.equal(queue.stopRequested, false);
@@ -598,14 +604,20 @@ test('a stop asked for as soon as the board started the queue is for that queue,
 });
 
 test('the state shows a run stopped at the weekly threshold or on a rate-limit error, where, until when, and how it resumes', async (t) => {
-  const { url } = await kitBoard(t, [caseFile('a', { order: 1 }), caseFile('b', { order: 2, from: { case: 'a' } }), caseFile('c', { order: 3 })], () => ({
-    turns: [
-      // Over the weekly threshold of 80 the fakes set, for a day.
-      { text: 'Done a.', rateLimit: { seven_day: { utilization: 0.85, resetsIn: 86400 } } },
-      { rateLimit: { status: 'rejected', five_hour: { utilization: 1, resetsIn: 600 } }, error: 'API Error: 429' },
-    ],
-    judgements: [{ grade: pass }],
-  }));
+  // On a fixed clock: each run stops, so neither waits.
+  const { url } = await kitBoard(
+    t,
+    [caseFile('a', { order: 1 }), caseFile('b', { order: 2, from: { case: 'a' } }), caseFile('c', { order: 3 })],
+    () => ({
+      turns: [
+        // Over the weekly threshold of 80 the fakes set, for a day.
+        { text: 'Done a.', rateLimit: { seven_day: { utilization: 0.85, resetsIn: 86400 } } },
+        { rateLimit: { status: 'rejected', five_hour: { utilization: 1, resetsIn: 600 } }, error: 'API Error: 429' },
+      ],
+      judgements: [{ grade: pass }],
+    }),
+    { at: FIXED_TIME },
+  );
 
   const weekly = await post(url, '/api/start', { cases: 'a,b' });
   assert.equal(weekly.status, 200, JSON.stringify(weekly.body));
@@ -617,17 +629,17 @@ test('the state shows a run stopped at the weekly threshold or on a rate-limit e
 
   const stoppedOf = (name) => runs.find((run) => run.run === name).stopped;
   const resume = (folder) => ({ by: 'auto', line: `node .claude/skills/uat/scripts/run.mjs auto --run ${folder}` });
-  const { at: weekAt, resetsAt: weekResets, ...week } = stoppedOf(weekly.body.run);
-  assert.deepEqual(week, { reason: 'weekly', what: 'before case b', resume: resume(weekly.body.folder) });
-  assert.ok(Date.parse(weekAt) <= Date.now());
-  assert.ok(Date.parse(weekResets) > Date.now() + 86000 * 1000, `the week resets in about a day: ${weekResets}`);
-  const { at: limitAt, resetsAt: limitResets, ...limit } = stoppedOf(limited.body.run);
-  assert.deepEqual(limit, { reason: 'rate-limit', what: 'on turn 1 of c', resume: resume(limited.body.folder) });
-  assert.ok(Date.parse(limitAt) <= Date.now());
-  assert.ok(Date.parse(limitResets) > Date.now() + 500 * 1000, `the window it hit resets in about ten minutes: ${limitResets}`);
+  // The week resets a day after the fixed time, and the window the limit hit ten minutes after.
+  assert.deepEqual(stoppedOf(weekly.body.run), { reason: 'weekly', what: 'before case b', at: FIXED_TIME.toISOString(), resetsAt: fixedTimePlus(86400), resume: resume(weekly.body.folder) });
+  assert.deepEqual(stoppedOf(limited.body.run), { reason: 'rate-limit', what: 'on turn 1 of c', at: FIXED_TIME.toISOString(), resetsAt: fixedTimePlus(600), resume: resume(limited.body.folder) });
   for (const run of runs) assert.equal(run.waiting, null);
   // 0.85 or 85 % as a figure of its own, not the digits of a time such as 20.858Z.
   assert.doesNotMatch(JSON.stringify(runs), /(?<![\d.])0\.85(?!\d)|(?<![\d.])85 ?%|utilization/, 'no quota figure in the state');
+  // Every time the state holds is the fixed time or a reset after it.
+  const chosen = [FIXED_TIME.toISOString(), fixedTimePlus(600), fixedTimePlus(86400)];
+  const times = JSON.stringify(runs).match(/\d{4}-\d\d-\d\dT[\d:.]+Z/g);
+  assert.ok(times.length > 0, 'the state holds times');
+  assert.deepEqual(times.filter((time) => !chosen.includes(time)), [], 'no time the test did not choose');
 });
 
 test('the log endpoint returns a run\'s log from where the last read ended, as it grows', async (t) => {

@@ -69,7 +69,7 @@ import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { refused, serveBoard } from './board.mjs';
-import { CUT_OFF, cutOffAt, STOP_REASONS, stopReason } from './clock.mjs';
+import { CUT_OFF, cutOffAt, now, STOP_REASONS, stopReason } from './clock.mjs';
 import { auto, needsGitHub, PAUSE_FILE, QUOTA_STOPS, requirePwsh, thresholdsOf } from './driver.mjs';
 import { caseFileOf, fingerprint, fixtureFile, readCase, skillFolderOf } from './fingerprint.mjs';
 import { LAUNCH_FILE, launchAuto, launchDetached, LOG_FILE, readLog, writeRecord } from './launch.mjs';
@@ -163,7 +163,7 @@ function init(options) {
   mkdirSync(store, { recursive: true });
   git(store, ['init', '-q', '--bare', '-b', 'main']);
   git(store, ['fetch', '-q', source, '+refs/heads/*:refs/source/heads/*', '+refs/tags/*:refs/source/tags/*']);
-  writeJson(state, { source, casesDir, cases, kitCommit, results: {}, points: {}, drift: {}, createdAt: new Date().toISOString() });
+  writeJson(state, { source, casesDir, cases, kitCommit, results: {}, points: {}, drift: {}, createdAt: new Date(now()).toISOString() });
   const dirty = git(kitRoot, ['status', '--porcelain']) !== '';
   const warning = dirty
     ? `the kit checkout has uncommitted changes: the ledger will say this run tested commit ${kitCommit}, which does not hold them`
@@ -345,7 +345,7 @@ function next(options) {
   const { workdir, continues, blocked } = startWorkdir(runDir, state, uatCase, stepDir);
   if (blocked) return print({ status: 'blocked', case: id, title: uatCase.title, needs: blocked });
   mkdirSync(stepDir, { recursive: true });
-  const step = { case: id, workdir, startedAt: new Date().toISOString(), continues };
+  const step = { case: id, workdir, startedAt: new Date(now()).toISOString(), continues };
   writeJson(stepFile, step);
   print(briefing(runDir, uatCase, step, stepDir, false));
 }
@@ -1039,7 +1039,7 @@ function startQueue(target) {
     throw error;
   }
   child.unref();
-  const startedAt = new Date().toISOString();
+  const startedAt = new Date(now()).toISOString();
   writeRecord(join(target, QUEUE_FILE), { pid: child.pid, startedAt });
   return { status: 'started', pid: child.pid, startedAt, log: join(target, QUEUE_LOG) };
 }
@@ -1048,7 +1048,7 @@ function startQueue(target) {
 // the stop request it reads before each case.
 function requestStop(target) {
   if (!target || !queueHold(target)) throw new Refused('no UAT queue is under way, so there is nothing to stop: a batch started on its own runs to its end');
-  writeJson(join(target, STOP_FILE), { at: new Date().toISOString() });
+  writeJson(join(target, STOP_FILE), { at: new Date(now()).toISOString() });
   return { status: 'stop-requested', message: 'the queue starts no new case: the case under way finishes, and its run is left under way, for the next queue to resume' };
 }
 
@@ -1077,7 +1077,7 @@ const ISSUES_REUSED_FOR_MS = 60_000;
 function openIssues(repoDir) {
   let last = null;
   return () => {
-    if (last && Date.now() - last.at < ISSUES_REUSED_FOR_MS) return last.found;
+    if (last && now() - last.at < ISSUES_REUSED_FOR_MS) return last.found;
     // A fixed command line, through the shell so a gh.cmd on PATH runs too.
     const result = spawnSync(GH_ISSUE_LIST, { cwd: repoDir, shell: true, encoding: 'utf8' });
     let found;
@@ -1087,7 +1087,7 @@ function openIssues(repoDir) {
     } catch (error) {
       found = { issues: null, error: `${GH_ISSUE_LIST} failed: ${error.message}` };
     }
-    last = { at: Date.now(), found };
+    last = { at: now(), found };
     return found;
   };
 }
@@ -1216,7 +1216,7 @@ function retry(options) {
   }
   const notPassed = state.cases.filter((id) => state.results[id] && state.results[id].verdict !== 'Pass' && state.results[id].verdict !== SKIPPED);
   if (notPassed.length === 0) throw new Refused(`every case the run in ${runDir} ran passed: there is nothing to retry`);
-  writeJson(join(runDir, RETRY_FILE), { at: new Date().toISOString() });
+  writeJson(join(runDir, RETRY_FILE), { at: new Date(now()).toISOString() });
   print({ status: 'retried', run: runDir, cases: notPassed });
 }
 
@@ -1320,7 +1320,7 @@ function holdTarget(target, again = 'run queue again once it ends') {
   if (held) throw new Refused(`another UAT queue is under way in ${target} (process ${held.pid}, started at ${held.startedAt}): ${again}`);
   rmSync(file, { force: true });
   try {
-    writeFileSync(file, `${JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }, null, 2)}\n`, { flag: 'wx' });
+    writeFileSync(file, `${JSON.stringify({ pid: process.pid, startedAt: new Date(now()).toISOString() }, null, 2)}\n`, { flag: 'wx' });
   } catch (error) {
     if (error.code !== 'EEXIST') throw error;
     throw new Refused(`another UAT queue started in ${target} at the same moment: ${again}`);
@@ -1552,8 +1552,8 @@ async function runQueue(target, options, thresholds, stopAt) {
 
 // The local date as yyyymmdd, the name of a run folder made under UAT_TARGET.
 function today() {
-  const now = new Date();
-  return `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
+  const day = new Date(now());
+  return `${day.getFullYear()}${String(day.getMonth() + 1).padStart(2, '0')}${String(day.getDate()).padStart(2, '0')}`;
 }
 
 // Each command and its usage line, the only place that says which options it

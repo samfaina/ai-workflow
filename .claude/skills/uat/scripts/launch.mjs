@@ -14,6 +14,8 @@ import { closeSync, linkSync, openSync, readSync, renameSync, rmSync, statSync, 
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import { now } from './clock.mjs';
+
 // What a launched run keeps in its run folder: how it was started, and its log.
 export const LAUNCH_FILE = 'launch.json';
 export const LOG_FILE = 'run.log';
@@ -24,7 +26,7 @@ export const launchScript = fileURLToPath(import.meta.url);
 // The launch record of a run started as `how` says, `{ by, ref, commit }`: by
 // the board or the queue, at a ref, which is that commit, and held by the
 // process `pid`.
-export const launchRecord = ({ by, ref, commit }, pid) => ({ by, ref, commit, pid, startedAt: new Date().toISOString() });
+export const launchRecord = ({ by, ref, commit }, pid) => ({ by, ref, commit, pid, startedAt: new Date(now()).toISOString() });
 
 const recordText = (record) => `${JSON.stringify(record, null, 2)}\n`;
 
@@ -73,7 +75,7 @@ export function launchAuto({ script, cwd, folder, args, how }) {
       if (settled) return;
       settled = true;
       closeSync(log);
-      writeRecord(launchFile, { ...launched, endedAt: new Date().toISOString(), exit });
+      writeRecord(launchFile, { ...launched, endedAt: new Date(now()).toISOString(), exit });
       resolvePromise(exit);
     };
     child.on('error', () => settle(1));

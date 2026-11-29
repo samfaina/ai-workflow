@@ -20,6 +20,7 @@
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 
+import { now } from './clock.mjs';
 import { logFolder } from './log-folder.mjs';
 
 const EXIT_USAGE = 2;
@@ -213,7 +214,7 @@ function loadShown(stepDir) {
 
 async function watch(options) {
   const shown = loadShown(options.step);
-  const deadline = Date.now() + Number(options.timeout ?? 1800) * 1000;
+  const deadline = now() + Number(options.timeout ?? 1800) * 1000;
   const interval = Number(options.interval ?? 1000);
   let settling = null;
   for (;;) {
@@ -230,7 +231,7 @@ async function watch(options) {
       return print(found);
     }
     settling = key;
-    if (Date.now() >= deadline) return print({ status: 'timeout', session: session?.id ?? null });
+    if (now() >= deadline) return print({ status: 'timeout', session: session?.id ?? null });
     await sleep(interval);
   }
 }
