@@ -3,8 +3,8 @@
 // its endpoints with fetch. A fake `gh` on PATH stands for GitHub.
 
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { execFile, spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -222,7 +222,7 @@ test('the board serves its page, and the page calls nothing but the board\'s end
   assert.ok(table, 'the page names its endpoints in one table');
   assert.match(html, /function call\(name\b/, 'and calls each one by its name in that table');
   const paths = [...table.matchAll(/'([^']*)'/g)].map(([, path]) => path);
-  assert.deepEqual(paths, ['/api/state', '/api/start', '/api/queue', '/api/stop', '/api/log']);
+  assert.deepEqual(paths, ['/api/state', '/api/start', '/api/queue', '/api/stop', '/api/log', '/api/review']);
   for (const path of paths) {
     const endpoint = await request(new URL(path, output.url));
     assert.notEqual(endpoint.body.message, `no ${path} on the board`, `${path} is one of the board's endpoints`);
@@ -677,4 +677,172 @@ test('the log endpoint returns a run\'s log from where the last read ended, as i
     const refused = await getJson(new URL(`/api/log?run=${encodeURIComponent(run)}`, url));
     assert.equal(refused.status, 404, `${run}: ${JSON.stringify(refused.body)}`);
   }
+});
+
+// The morning review: finished runs in a kit's UAT_TARGET, made with the
+// kit's run.mjs as a conductor makes them, and the review the board serves.
+
+// A run folder `name` in the kit's UAT_TARGET, over the kit's cases: each of
+// `steps` is one case's step, in order, graded with its `grades`, or skipped
+// with `skip`, after a reset of its first try with `reset`, and with a drift
+// answer recorded with `drift`. The run's report runs unless `finished` is
+// false. `launch` is the launch record a board or queue start leaves. Each
+// command runs as a process the test awaits, never one it blocks on: a test
+// blocked past the board's keep-alive timeout would reuse a connection the
+// board has closed.
+async function fixtureRun(kit, name, steps, { finished = true, launch } = {}) {
+  const runDir = join(kit.target, name);
+  const cli = (command, ...args) => new Promise((resolve, reject) => {
+    execFile(process.execPath, [kit.script, command, '--run', runDir, ...args], { encoding: 'utf8' }, (error, stdout, stderr) => {
+      if (error) reject(new Error(`${command} failed: ${stdout}${stderr}`));
+      else resolve();
+    });
+  });
+  await cli('init', '--source', kit.source, '--cases', steps.map((step) => step.case).join(','));
+  for (const step of steps) {
+    if (step.skip) {
+      await cli('skip', '--reason', step.skip);
+      continue;
+    }
+    await cli('next');
+    if (step.reset) {
+      await cli('reset', '--case', step.case);
+      await cli('next');
+    }
+    if (step.drift) await cli('drift', '--when', 'A question the case does not hold', '--intent', 'Take the first option', '--reason', 'the case never asked it');
+    await cli('check');
+    const grades = join(kit.root, `grades-${name}-${step.case}.json`);
+    writeFileSync(grades, JSON.stringify(step.grades));
+    await cli('record', '--grades', grades);
+  }
+  if (finished) await cli('report');
+  if (launch) writeFileSync(join(runDir, 'launch.json'), JSON.stringify(launch));
+  return runDir;
+}
+
+const reviewOf = async (url) => getJson(new URL('/api/review', url));
+const nothingToReplay = () => ({ turns: [], judgements: [] });
+const passing = (line, judge = []) => ({ verdict: 'Pass', line, judge, findings: [] });
+
+const holdsHello = { file: 'README.md', matches: 'hello' };
+const explains = 'the skill says what it is about to change';
+const names = 'it names the file it changed';
+const runs = 'its check passes';
+const quotes = 'it quotes the plan';
+const builds = 'it adds a build target';
+const reviewCases = [
+  caseFile('clean', { order: 1, assertions: [holdsHello] }),
+  caseFile('uncited', { order: 2, assertions: [holdsHello, { judge: explains }, { judge: names }, { judge: quotes }, { judge: builds }] }),
+  caseFile('failed', { order: 3, assertions: [{ file: 'missing.md' }] }),
+  caseFile('drifted', { order: 4 }),
+  caseFile('reset', { order: 5 }),
+  caseFile('cited', { order: 6, assertions: [{ judge: explains }, { judge: names }, { judge: runs }, { judge: quotes }, { judge: builds }] }),
+  caseFile('skipped', { order: 7 }),
+];
+
+test('the review holds the cases of every unreviewed run, first each that needs a look and why, then each clean pass, with what review.md holds and the ref of a run not at main', async (t) => {
+  const { kit, url } = await kitBoard(t, reviewCases, nothingToReplay);
+  // The earlier run's folder, run-b, sorts after the later one's by name: the order
+  // follows when each run started, never the folder names.
+  await fixtureRun(kit, 'run-b', [
+    { case: 'clean', grades: passing('README.md still says hello.') },
+    { case: 'uncited', grades: passing('The skill explained itself.', [
+      { criterion: explains, result: 'pass', evidence: 'it looked right' },
+      { criterion: names, result: 'pass', evidence: 'docs/notes.md holds the note, at no line named' },
+      { criterion: quotes, result: 'pass', evidence: 'the plan looked "fine"' },
+      { criterion: builds, result: 'pass', evidence: 'the target is in `Makefile`' },
+    ]) },
+    { case: 'failed', grades: { verdict: 'Fail', line: 'The skill never wrote missing.md.', judge: [], findings: [{ kind: 'skill', text: 'the skill stops before it writes' }, { kind: 'environment', text: 'the clone was slow' }] } },
+    { case: 'drifted', drift: true, grades: passing('Done, after a question the case did not hold.') },
+  ]);
+  await fixtureRun(kit, 'run-a', [
+    { case: 'reset', reset: true, grades: passing('Done on its second try.') },
+    { case: 'cited', grades: passing('The skill said what it changed.', [
+      { criterion: explains, result: 'pass', evidence: 'its last message says "I will add a note to README.md"' },
+      { criterion: names, result: 'pass', evidence: 'docs/notes.md:3 holds the note it wrote' },
+      { criterion: runs, result: 'pass', evidence: 'the check printed `ok 3 tests`' },
+      { criterion: quotes, result: 'pass', evidence: 'the plan opens “Add a note first”' },
+      { criterion: builds, result: 'pass', evidence: 'Makefile:12 holds the new target' },
+    ]) },
+    { case: 'skipped', skip: 'An assisted case, which only runs with a person.' },
+  ], { launch: { by: 'board', ref: 'feature/x', commit: kit.originMain(), pid: 0, startedAt: '2026-01-01T00:00:00.000Z', endedAt: '2026-01-01T01:00:00.000Z', exit: 0 } });
+
+  const review = await reviewOf(url);
+
+  assert.equal(review.status, 200, JSON.stringify(review.body));
+  assert.equal(review.body.main, kit.originMain(), 'unreviewed against origin/main');
+  assert.equal(review.body.fetched, true);
+  assert.deepEqual(review.body.runs.map(({ run, by, ref, cases }) => ({ run, by, ref, cases })), [
+    { run: 'run-b', by: null, ref: null, cases: ['clean', 'uncited', 'failed', 'drifted'] },
+    { run: 'run-a', by: 'board', ref: 'feature/x', cases: ['reset', 'cited', 'skipped'] },
+  ]);
+  assert.deepEqual(review.body.cases.map((each) => [each.case, each.look]), [
+    ['failed', ['not-passed']],
+    ['skipped', ['not-passed']],
+    ['drifted', ['drift']],
+    ['reset', ['reset']],
+    ['uncited', ['uncited-evidence']],
+    ['clean', []],
+    ['cited', []],
+  ]);
+  const byId = Object.fromEntries(review.body.cases.map((each) => [each.case, each]));
+  assert.deepEqual(byId.failed, {
+    run: 'run-b',
+    ref: null,
+    case: 'failed',
+    title: 'failed',
+    verdict: 'Fail',
+    line: 'The skill never wrote missing.md.',
+    assertions: [{ name: 'missing.md', ok: false, detail: 'the file does not exist' }],
+    criteria: [],
+    findings: { skill: ['the skill stops before it writes'], environment: ['the clone was slow'] },
+    drift: 0,
+    resets: 0,
+    look: ['not-passed'],
+  });
+  assert.deepEqual(byId.uncited.criteria[0], { criterion: explains, result: 'pass', evidence: 'it looked right', cited: false });
+  assert.deepEqual(byId.uncited.criteria.map((criterion) => criterion.cited), [false, false, false, false], 'a file named without its line, in backticks or not, or a quote of one word, cites nothing');
+  assert.deepEqual(byId.cited.criteria.map((criterion) => criterion.cited), [true, true, true, true, true], "a quote, a file and line, a command's output, a typographic quote, a file with no extension and its line");
+  assert.deepEqual([byId.drifted.drift, byId.reset.resets, byId.reset.ref], [1, 1, 'feature/x']);
+  assert.deepEqual([byId.skipped.verdict, byId.skipped.line, byId.skipped.assertions], ['Not run', 'An assisted case, which only runs with a person.', []]);
+  assert.deepEqual(byId.clean.assertions, [{ name: 'README.md', ok: true }]);
+
+  assert.deepEqual((await reviewOf(url)).body, review.body, 'the same review every time');
+  assert.deepEqual((await stateOf(url)).reported, ['run-a', 'run-b'], 'the state names each run whose report has run, for the page to read the review again when one is added');
+});
+
+test('a run whose ledger change is on origin/main, or whose report has not run, is not in the review, and with no finished run the review is empty', async (t) => {
+  const { kit, url } = await kitBoard(t, [caseFile('a', { order: 1 }), caseFile('b', { order: 2 })], nothingToReplay);
+  assert.deepEqual((await reviewOf(url)).body, { main: null, fetched: false, runs: [], cases: [] }, 'no run folder yet');
+  await fixtureRun(kit, 'first', [{ case: 'a', grades: passing('Done a.') }]);
+  assert.deepEqual((await reviewOf(url)).body.runs.map((run) => run.run), ['first']);
+
+  // The review of the first run merges its ledger change into main.
+  git(kit.dir, 'add', '-A');
+  git(kit.dir, 'commit', '-q', '-m', 'the review of the first run');
+  git(kit.dir, 'push', '-q', 'origin', 'HEAD:main');
+  await fixtureRun(kit, 'second', [{ case: 'b', grades: passing('Done b.') }]);
+  await fixtureRun(kit, 'under-way', [{ case: 'a', grades: passing('Done a again.') }, { case: 'b', grades: passing('Done b again.') }], { finished: false });
+
+  const review = await reviewOf(url);
+
+  assert.equal(review.status, 200, JSON.stringify(review.body));
+  assert.equal(review.body.main, kit.originMain());
+  assert.deepEqual(review.body.runs.map((run) => run.run), ['second']);
+  assert.deepEqual(review.body.cases.map((each) => [each.run, each.case, each.look]), [['second', 'b', []]]);
+});
+
+test('when origin cannot be fetched, the review is read against the origin/main fetched last, and says why', async (t) => {
+  const { kit, url } = await kitBoard(t, [caseFile('a', { order: 1 })], nothingToReplay);
+  await fixtureRun(kit, 'offline', [{ case: 'a', grades: passing('Done a.') }]);
+  const fetchedLast = kit.originMain();
+  renameSync(kit.origin, `${kit.origin}-unreachable`);
+
+  const review = await reviewOf(url);
+
+  assert.equal(review.status, 200, JSON.stringify(review.body));
+  assert.equal(review.body.main, fetchedLast);
+  assert.equal(review.body.fetched, false);
+  assert.match(review.body.fetchError, /git fetch origin main failed/);
+  assert.deepEqual(review.body.runs.map((run) => run.run), ['offline']);
 });

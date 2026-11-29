@@ -36,7 +36,8 @@
 //
 // board serves the UAT board (board.mjs) on the loopback address: the state
 // `status --json` prints, with each batch's open issue as gh lists them, and
-// the runs and the queue under way in UAT_TARGET, with each run's log. From it
+// the runs and the queue under way in UAT_TARGET, with each run's log, and the
+// morning review of the unreviewed runs there (review.mjs). From it
 // the person starts one batch as an unattended run at a ref, main by default,
 // in the queue's worktree, or the queue with no cut-off, and asks the queue to
 // stop after the current case. Each is a detached process that outlives it.
@@ -76,6 +77,7 @@ import { readJson, readJsonOrNull, writeJson } from './json-file.mjs';
 import { LAUNCH_FILE, launchAuto, launchDetached, LOG_FILE, readLog } from './launch.mjs';
 import { logFolder } from './log-folder.mjs';
 import { Refused } from './refused.mjs';
+import { cites, morningReview, runOrder } from './review.mjs';
 
 const skillDir = join(dirname(fileURLToPath(import.meta.url)), '..');
 const kitRoot = join(skillDir, '..', '..', '..').replaceAll('\\', '/');
@@ -537,6 +539,18 @@ function reset(options) {
     const left = deleteAll([result(caseId), dirname(aw(caseId)), step(caseId)]);
     if (left.length > 0) failed.push({ caseId, left });
   }
+  // How many times each case was reset, a reason the morning review opens it:
+  // counted once the reset is done, so a reset run again after a folder it
+  // could not delete counts once. Until then the cases it reset wait in
+  // resetsPending, since the reset run again sees only those left started.
+  const reset = [...new Set([...(state.resetsPending ?? []), ...ids])];
+  if (failed.length === 0) {
+    state.resets ??= {};
+    for (const caseId of reset) state.resets[caseId] = (state.resets[caseId] ?? 0) + 1;
+    delete state.resetsPending;
+  } else {
+    state.resetsPending = reset;
+  }
   writeJson(paths(runDir).state, state);
   // A step folder left behind still counts as started, so that reset can run again.
   if (failed.length > 0) {
@@ -906,6 +920,9 @@ function pauseOf(runDir, launched, running) {
 //   POST /api/stop    {}: the queue under way stops after the current case
 //   GET  /api/log     ?run=<run folder name>&from=<byte>: a run's log from there,
 //                     or with ?queue=yes instead of run, the queue's own log
+//   GET  /api/review  the morning review: every case of every unreviewed run,
+//                     sorted (review.mjs), against origin/main, fetched, or
+//                     the one fetched last when origin cannot be reached
 //
 // Each run it starts is a detached process whose output goes to the log in
 // its run folder, and the queue's to queue.log in UAT_TARGET, so that each
@@ -929,6 +946,7 @@ async function board(options) {
       assisted: state.assisted.map(withUatLine),
       ...(error === undefined ? {} : { issuesError: error }),
       runs: target ? runsUnderWay(target) : [],
+      reported: reportedRuns(target),
       queue: target ? queueUnderWay(target) : null,
       queueLog: target !== null && existsSync(join(target, QUEUE_LOG)),
     };
@@ -939,6 +957,7 @@ async function board(options) {
     'POST /api/queue': () => startQueue(target),
     'POST /api/stop': () => requestStop(target),
     'GET /api/log': (query) => runLog(target, query),
+    'GET /api/review': () => reviewUnreviewed(target),
   };
   print({ status: 'listening', url: await serveBoard({ port: Number(port), endpoints }) });
 }
@@ -1345,6 +1364,90 @@ function refuseUnreviewed(target, commit) {
   if (unreviewed.length === 0) return;
   const named = unreviewed.map(({ folder, cases }) => `${folder} (${cases.join(', ')})`).join('; ');
   throw new Refused(`an unreviewed run exists, whose ledger change is not on origin/main: ${named}. Review it and merge its ledger change into main, or move its run folder out of ${target} if it is not to be reviewed, then run queue again: the queue never reruns a case whose pass only awaits a merge`);
+}
+
+// The morning review of the unreviewed runs in `target`, as the board serves
+// it: `main`, the commit of origin/main they are unreviewed against, each run
+// in the order the runs started, with who started it and at what ref as its
+// launch record names them (null for a run started by hand), and every case
+// of every run in the review's order (review.mjs). Each case holds what
+// review.md holds, its run's ref, and how many drift answers its run added and
+// how many times it was reset. `fetched` says whether origin was fetched for
+// it: when the fetch fails, the review is read against the origin/main this
+// checkout fetched last, and `fetchError` says why. With no UAT_TARGET, or no
+// run in it whose report has run, the review is empty, and origin is not
+// fetched.
+async function reviewUnreviewed(target) {
+  if (reportedRuns(target).length === 0) return { main: null, fetched: false, runs: [], cases: [] };
+  const fetchError = await fetchMainInBackground();
+  const main = tryGit(kitRoot, ['rev-parse', '--verify', '-q', 'refs/remotes/origin/main^{commit}']);
+  if (main === null) throw new Refused(`${fetchError ?? 'origin/main is not there'}, and this checkout holds no origin/main fetched before, so the review cannot tell which runs are unreviewed`);
+  const runs = runOrder(unreviewedRuns(target, ledgerAt(main)).map(({ folder }) => reviewRun(folder)).filter((run) => run !== null));
+  return {
+    main,
+    fetched: fetchError === null,
+    ...(fetchError === null ? {} : { fetchError }),
+    runs: runs.map(({ run, folder, createdAt, by, ref, cases }) => ({ run, folder, createdAt, by, ref, cases: cases.map((entry) => entry.case) })),
+    cases: morningReview(runs),
+  };
+}
+
+// The name of each run folder in `target` whose report has run, so that it
+// holds summary.md, in name order: none with no UAT_TARGET.
+const reportedRuns = (target) => (target ? runFolders(target).filter((folder) => existsSync(paths(folder).summary)).map((folder) => basename(folder)).sort() : []);
+
+// The longest the review waits for origin, before it reads the origin/main
+// fetched last instead.
+const REVIEW_FETCH_MS = 30_000;
+
+// Fetches origin's main into this checkout's repo as a process the board does
+// not wait on, so that it answers every other request meanwhile, with no
+// prompt for credentials, which nobody would answer: resolves with null, or
+// with why the fetch failed or took longer than REVIEW_FETCH_MS.
+function fetchMainInBackground() {
+  return new Promise((resolve) => {
+    const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' };
+    const child = spawn('git', ['-C', kitRoot, 'fetch', '-q', 'origin', 'main'], { env, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true, timeout: REVIEW_FETCH_MS });
+    let stderr = '';
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk;
+    });
+    child.on('error', (error) => resolve(`git fetch origin main failed: ${error.message}`));
+    child.on('close', (code, signal) => {
+      if (code === 0) resolve(null);
+      else resolve(`git fetch origin main failed: ${signal ? `no answer from origin in ${REVIEW_FETCH_MS / 1000} seconds` : stderr.trim() || `exit ${code}`}`);
+    });
+  });
+}
+
+// The run in `folder` as the review gathers it, its cases in run order with
+// what review.md holds of each, or null when its state cannot be read, as a
+// run written over since unreviewedRuns read it may leave it.
+function reviewRun(folder) {
+  const state = readJsonOrNull(paths(folder).state);
+  if (!Array.isArray(state?.cases) || !state.results) return null;
+  const launched = readJsonOrNull(join(folder, LAUNCH_FILE));
+  const run = basename(folder);
+  const ref = launched?.ref ?? null;
+  const cases = state.cases.map((id) => {
+    const outcome = state.results[id];
+    const result = readJsonOrNull(paths(folder).result(id));
+    return {
+      run,
+      ref,
+      case: id,
+      title: readJsonOrNull(caseFileOf(state.casesDir, id))?.title ?? id,
+      verdict: outcome?.verdict ?? SKIPPED,
+      line: outcome?.line ?? 'The run never reached this case.',
+      assertions: result?.assertions ?? [],
+      criteria: (result?.judge ?? []).map(({ criterion, result: graded, evidence }) => ({ criterion, result: graded, evidence, cited: cites(evidence) })),
+      findings: result?.findings ?? { skill: [], environment: [] },
+      drift: state.drift?.[id] ?? 0,
+      resets: state.resets?.[id] ?? 0,
+    };
+  });
+  return { run, folder, createdAt: state.createdAt, by: launched?.by ?? null, ref, cases };
 }
 
 // The run.mjs of the queue's worktree, which runs each unattended run.

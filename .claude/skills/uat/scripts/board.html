@@ -9,7 +9,8 @@
   the state from the board's own endpoint, /api/state, every few seconds, and
   calls nothing but the board's endpoints, named in API below. From it the
   person starts one batch at a ref, or the UAT queue, asks the queue to stop
-  after the current case, follows each run's log, and copies a /uat line.
+  after the current case, follows each run's log, copies a /uat line, and
+  reads the morning review of the unreviewed runs, from /api/review.
 -->
 <style>
   :root {
@@ -53,6 +54,11 @@
   .verdict-Pass { color: var(--good); }
   .verdict-Fail, .verdict-Not\ proven { color: var(--bad); }
   .error { color: var(--bad); }
+  details.case { background: var(--card); border: 1px solid var(--line); border-radius: .5rem; padding: .5rem 1rem; margin: 0 0 .5rem; }
+  details.case > summary { cursor: pointer; }
+  details.case.look { border-left: 3px solid var(--bad); }
+  .evidence { color: var(--muted); }
+  .uncited { color: var(--warn); font-weight: 600; }
 </style>
 </head>
 <body>
@@ -70,7 +76,7 @@ const REFRESH_MS = 5000;
 const LOG_KEPT = 200_000;
 
 // The board's endpoints, the only places the page calls.
-const API = { state: '/api/state', start: '/api/start', queue: '/api/queue', stop: '/api/stop', log: '/api/log' };
+const API = { state: '/api/state', start: '/api/start', queue: '/api/queue', stop: '/api/stop', log: '/api/log', review: '/api/review' };
 
 // Calls the board's endpoint `name`: a GET with `query`, or with `body` a
 // POST of it as JSON. Resolves with the JSON it answers, or rejects with the
@@ -234,6 +240,9 @@ function logView(key, label = 'Log') {
 // The ref of a run started at one other than main, or null.
 const offMain = (run) => (run.ref && run.ref !== 'main' ? run.ref : null);
 
+// The ref of `run`, a run or a case of the review, marked, when it is not main.
+const atRef = (run) => (offMain(run) ? [' at ', el('span', { class: 'ref' }, run.ref)] : []);
+
 // Who started the run, and at what ref when it is not main.
 function startedBy(run) {
   if (!run.by) return '';
@@ -283,10 +292,9 @@ function runCard(run, index, { batch }) {
 
 function runUnderWay(run) {
   const done = run.verdicts.length;
-  const atRef = offMain(run) ? [' at ', el('span', { class: 'ref' }, run.ref)] : [];
   const liveness = run.by === null ? null : el('li', {}, run.alive ? 'Its process is running.' : 'No process runs it now: it is left under way, without its report.');
   return el('div', { class: 'card' },
-    el('h3', {}, el('code', {}, run.run), atRef, ` — ${done} of ${run.cases} cases done`),
+    el('h3', {}, el('code', {}, run.run), atRef(run), ` — ${done} of ${run.cases} cases done`),
     el('p', { class: 'muted' }, `${run.folder}, started ${run.createdAt}${startedBy(run)}`),
     el('ul', {},
       liveness,
@@ -301,6 +309,77 @@ function runUnderWay(run) {
     ),
     logView(run.run),
   );
+}
+
+// The morning review as the page last read it, and why the last read failed.
+let review = { value: null, error: null };
+// Whether each case of the review is open, by its run and case, as the person
+// left it: until they open or fold it, a case that needs a look is open and a
+// clean pass is folded.
+const reviewOpen = new Map();
+
+// Why a case needs a look, by the reason the board names.
+const LOOK = {
+  'not-passed': () => 'It did not pass.',
+  drift: (entry) => `Its run added ${plural(entry.drift, 'question')} the case did not hold.`,
+  reset: (entry) => `Its step was reset ${entry.resets === 1 ? 'once' : `${entry.resets} times`} and run again.`,
+  'uncited-evidence': () => 'A criterion\'s evidence cites nothing a reader can check: no quote of three words or more, no command output, and no file and line.',
+};
+
+// A list under `title`, or nothing when it has no item.
+const titledList = (title, items) => (items.length === 0 ? null : [el('p', {}, el('strong', {}, title)), el('ul', {}, items)]);
+
+// One case of the review: what review.md holds of it, and why it needs a look.
+function reviewCase(entry) {
+  const key = `${entry.run}/${entry.case}`;
+  const details = el('details', { class: entry.look.length > 0 ? 'case look' : 'case', 'data-keep': 'review' },
+    el('summary', {}, el('strong', { class: `verdict-${entry.verdict}` }, entry.verdict), ': ', entry.title, ' — ', el('code', {}, entry.run), atRef(entry)),
+    entry.look.length === 0 ? null : el('ul', {}, entry.look.map((reason) => el('li', { class: 'notice' }, (LOOK[reason] ?? (() => reason))(entry)))),
+    el('p', {}, 'Case ', el('code', {}, entry.case), '. ', entry.line),
+    titledList('Assertions', entry.assertions.map((a) => el('li', {}, `${a.ok ? 'pass' : 'fail'}: ${a.name}${a.detail ? `: ${a.detail}` : ''}`))),
+    titledList('Criteria', entry.criteria.map((c) => el('li', {},
+      `${c.result}: ${c.criterion}`,
+      el('div', { class: 'evidence' }, 'Evidence: ', c.evidence, c.cited ? null : el('span', { class: 'uncited' }, ' (cites nothing)')),
+    ))),
+    titledList('Findings', [
+      ...entry.findings.skill.map((f) => el('li', {}, `Skill defect: ${f}`)),
+      ...entry.findings.environment.map((f) => el('li', {}, `Environment problem: ${f}`)),
+    ]),
+  );
+  const folded = entry.look.length === 0;
+  details.open = reviewOpen.get(key) ?? !folded;
+  // The browser fires toggle for the line above too: only a state other than
+  // the case's own is the person's choice, kept across a refresh.
+  details.addEventListener('toggle', () => {
+    if (details.open === !folded) reviewOpen.delete(key);
+    else reviewOpen.set(key, details.open);
+  });
+  return details;
+}
+
+// The morning review: the unreviewed runs, each case that needs a look, open,
+// then each clean pass, folded.
+function reviewSection() {
+  const again = el('button', { type: 'button' }, 'Read the review again');
+  again.addEventListener('click', () => readReview());
+  const error = review.error ? el('p', { class: 'error' }, `The review could not be read: ${review.error}`) : null;
+  if (review.value === null) return [error ?? el('p', { class: 'muted' }, 'Reading the review…'), el('div', { class: 'actions' }, again)];
+  const { main, runs, cases, fetchError } = review.value;
+  const stale = fetchError ? el('p', { class: 'card notice' }, `Read against the origin/main this checkout fetched last, since origin could not be fetched: ${fetchError}`) : null;
+  if (runs.length === 0) return [error, stale, el('p', { class: 'muted' }, 'No unreviewed run in UAT_TARGET: every finished run\'s ledger change is on origin/main.'), el('div', { class: 'actions' }, again)];
+  const look = cases.filter((entry) => entry.look.length > 0);
+  const clean = cases.filter((entry) => entry.look.length === 0);
+  return [
+    error,
+    stale,
+    el('p', { class: 'muted' }, `${plural(runs.length, 'unreviewed run')}, whose ledger change is not on origin/main at ${main.slice(0, 12)}: ${look.length} ${look.length === 1 ? 'case needs' : 'cases need'} a look, and ${plural(clean.length, 'clean pass', 'clean passes')} ${clean.length === 1 ? 'is' : 'are'} folded.`),
+    el('ul', {}, runs.map((run) => el('li', {}, el('code', {}, run.run), atRef(run), `, ${plural(run.cases.length, 'case')}, started ${run.createdAt}${run.by ? ` by the ${run.by}` : ''}: ${run.folder}`))),
+    el('div', { class: 'actions' }, again),
+    el('h3', {}, look.length === 0 ? 'No case needs a look' : `${plural(look.length, 'case needs', 'cases need')} a look`),
+    look.map(reviewCase),
+    el('h3', {}, `${plural(clean.length, 'clean pass', 'clean passes')}: every assertion passed and no drift`),
+    clean.map(reviewCase),
+  ];
 }
 
 function render(state) {
@@ -320,6 +399,8 @@ function render(state) {
     queueCard(state),
     el('h2', {}, 'Runs under way'),
     state.runs.length === 0 ? el('p', { class: 'muted' }, 'No run is under way in UAT_TARGET.') : state.runs.map(runUnderWay),
+    el('h2', {}, 'Morning review'),
+    reviewSection(),
     el('h2', {}, 'UAT batches'),
     state.batches.length === 0
       ? el('p', { class: 'muted' }, 'No batch is due.')
@@ -345,20 +426,50 @@ function focusedRef() {
 }
 
 let timer = null;
+// The state as the page last read it, and the runs under way in it, by name.
+let lastState = null;
+let runsSeen = null;
+
+// Shows `lastState` and the review, keeping what the person opened and the
+// ref field they are typing in.
+function paint() {
+  if (lastState === null) return;
+  const opened = otherDetails().map((details) => details.open);
+  const focused = focusedRef();
+  document.getElementById('board').replaceChildren(...render(lastState).flat(Infinity).filter(Boolean));
+  otherDetails().forEach((details, i) => { details.open = opened[i] ?? false; });
+  if (focused) {
+    const input = [...document.querySelectorAll('input[data-ref-of]')].find((each) => each.dataset.refOf === focused.key);
+    input?.focus();
+    input?.setSelectionRange(focused.start, focused.end);
+  }
+}
+
+// Reads the review anew, which fetches origin/main, so the page reads it when
+// it opens, when a run starts or ends, when a run's report has run, and when
+// the person asks.
+async function readReview() {
+  try {
+    review = { value: await call('review'), error: null };
+  } catch (error) {
+    review = { value: review.value, error: error.message };
+  }
+  paint();
+}
 
 async function refresh() {
   clearTimeout(timer);
   const meta = document.getElementById('meta');
   try {
     const state = await call('state');
-    const opened = otherDetails().map((details) => details.open);
-    const focused = focusedRef();
-    document.getElementById('board').replaceChildren(...render(state).flat(Infinity).filter(Boolean));
-    otherDetails().forEach((details, i) => { details.open = opened[i] ?? false; });
-    if (focused) {
-      const input = [...document.querySelectorAll('input[data-ref-of]')].find((each) => each.dataset.refOf === focused.key);
-      input?.focus();
-      input?.setSelectionRange(focused.start, focused.end);
+    lastState = state;
+    paint();
+    // A run leaves the runs under way before its report runs, so the review
+    // is read again on either change.
+    const runs = JSON.stringify([state.runs.map((run) => run.run), state.reported]);
+    if (runs !== runsSeen) {
+      runsSeen = runs;
+      readReview();
     }
     for (const key of [...state.runs.map((run) => run.run), ...(state.queueLog ? [QUEUE_LOG] : [])]) if (logOf(key).open) followLog(key);
     meta.textContent = `Built from commit ${state.commit}. Read at ${new Date().toLocaleTimeString()}, every ${REFRESH_MS / 1000} seconds.`;
