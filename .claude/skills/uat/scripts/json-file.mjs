@@ -17,6 +17,29 @@ export function readJsonOrNull(file) {
   }
 }
 
+// The JSON `text` holds, as readJsonText read it, or null when it does not
+// parse.
+export function parseJsonOrNull(text) {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+// The text of the record `file`, as it is on disk, or null when there is
+// none: what a reader compares to tell whether a record changed. On Windows
+// a record another process is removing is refused for a moment, so the read
+// is tried again.
+export function readJsonText(file) {
+  try {
+    return retried(() => readFileSync(file, 'utf8'));
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
 // Writes `value` to `file` whole, as two-space JSON and a newline, so that a
 // reader never finds it empty or half written, as one that reads while the
 // file is being written does on Linux: it is written to a draft of its own,
@@ -32,8 +55,8 @@ export function writeJson(file, value, { exclusive = false } = {}) {
   const draft = `${file}.${process.pid}.draft`;
   try {
     retried(() => rmSync(draft, { force: true }));
-    writeFileSync(draft, `${JSON.stringify(value, null, 2)}\n`);
-    if (exclusive) linkSync(draft, file);
+    writeFileSync(draft, jsonText(value));
+    if (exclusive) retried(() => linkSync(draft, file));
     else retried(() => renameSync(draft, file));
   } finally {
     try {
@@ -44,8 +67,15 @@ export function writeJson(file, value, { exclusive = false } = {}) {
   }
 }
 
-// Runs `action`, a rename or a removal. On Windows one is refused for a moment
-// while another process has the file open, so it is tried again.
+// The text writeJson writes for `value`: two-space JSON and a newline.
+export const jsonText = (value) => `${JSON.stringify(value, null, 2)}\n`;
+
+// Removes `file`, if it is there, tried again as a rename is on Windows.
+export const removeJson = (file) => retried(() => rmSync(file, { force: true }));
+
+// Runs `action`, a read, a link, a rename or a removal. On Windows one is
+// refused for a moment while another process has the file open or is
+// removing it, so it is tried again.
 function retried(action) {
   for (let attempt = 1; ; attempt += 1) {
     try {

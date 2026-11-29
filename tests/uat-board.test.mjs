@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameS
 import http from 'node:http';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 
 import { caseFile, fakeClaude, fakeGh, FIXED_TIME, fixedTimePlus, git, injectedClock, jsonLinesOf, makeQueueKit, makeRun, runScript, tempDir, timesIn } from './uat-fixtures.mjs';
 
@@ -322,8 +323,9 @@ const valueOf = (call, flag) => call.args[call.args.indexOf(flag) + 1];
 // claude's script from `held`, a file no one writes until the test does, for
 // a turn to wait for. With `at`, the board, the runs it starts and the fakes
 // read a fixed clock that reads `at` until the test moves it: a wait for the
-// five-hour window then lasts until the test asks for a stop.
-async function kitBoard(t, cases, script, { at, issues = [] } = {}) {
+// five-hour window then lasts until the test asks for a stop. `env` adds to
+// the board's environment, which the runs it starts inherit.
+async function kitBoard(t, cases, script, { at, issues = [], env = {} } = {}) {
   // The kit's temp folder goes last, once each run left alive when a test
   // fails is killed: the hooks of a test run in the order they were added, so
   // the folder's own would go first, with the launch records that name the
@@ -343,7 +345,7 @@ async function kitBoard(t, cases, script, { at, issues = [] } = {}) {
   const held = join(kit.root, 'held');
   const clock = at === undefined ? null : injectedClock(kit, {}, at);
   const claude = fakeClaude({ ...kit, clock }, script(held));
-  const { output, child } = await startBoardFrom(t, kit.script, kitEnv(kit, claude, issues));
+  const { output, child } = await startBoardFrom(t, kit.script, { ...kitEnv(kit, claude, issues), ...env });
   board = child;
   return { kit, claude, held, url: output.url, board, ghCalls: () => jsonLinesOf(join(kit.root, 'fake-gh', 'calls.jsonl')) };
 }
@@ -602,6 +604,53 @@ test('a stop asked for as soon as the board started the queue is for that queue,
   const log = await getJson(new URL('/api/log?queue=yes', url));
   assert.equal(log.status, 200, JSON.stringify(log.body));
   assert.match(log.body.text, /"status": "stop-requested"/);
+});
+
+test('the board answers that the queue started, with its pid, once queue.json names the queue', async (t) => {
+  const { kit, claude, url, held } = await kitBoard(t, [caseFile('a', { order: 1 })], (hold) => ({ turns: [{ text: 'Done a.', waitFor: hold }], judgements: [{ grade: pass }] }));
+
+  const started = await post(url, '/api/queue');
+  const hold = readJson(join(kit.target, 'queue.json'));
+
+  assert.equal(started.status, 200, JSON.stringify(started.body));
+  assert.equal(started.body.status, 'started');
+  assert.equal(hold.pid, started.body.pid);
+  await until(() => claude.sessions().length === 1, 'the case session of a');
+  writeFileSync(held, '');
+  await until(() => !existsSync(join(kit.target, 'queue.json')), 'the end of the queue');
+});
+
+test('a second start while the board waits for the queue it started is refused, and leaves that queue its hold', async (t) => {
+  const { kit, claude, url, held } = await kitBoard(t, [caseFile('a', { order: 1 })], (hold) => ({ turns: [{ text: 'Done a.', waitFor: hold }], judgements: [{ grade: pass }] }));
+
+  const answers = await Promise.all([post(url, '/api/queue'), post(url, '/api/queue'), post(url, '/api/start', { cases: 'a' })]);
+
+  const started = answers.filter((answer) => answer.status === 200);
+  assert.equal(started.length, 1, JSON.stringify(answers));
+  assert.equal(started[0].body.status, 'started');
+  for (const answer of answers.filter((each) => each !== started[0])) assert.equal(answer.status, 409, JSON.stringify(answer.body));
+  if (started[0].body.pid !== undefined) assert.equal(readJson(join(kit.target, 'queue.json')).pid, started[0].body.pid);
+  await until(() => claude.sessions().length === 1, 'the case session of a');
+  writeFileSync(held, '');
+  await until(() => !existsSync(join(kit.target, 'queue.json')), 'the end of the queue');
+  assert.deepEqual(claude.sessions().map((call) => call.prompt), ['/a']);
+});
+
+test('when the queue the board starts ends before it holds UAT_TARGET, the board says it did not start, names queue.log, and leaves no hold of its own', async (t) => {
+  // Loaded into every node process the board starts: the queue's ends at once.
+  const root = tempDir(t);
+  const ends = join(root, 'queue-ends.mjs');
+  writeFileSync(ends, "if (process.argv[2] === 'queue' && /run\\.mjs$/.test(process.argv[1] ?? '')) process.exit(3);\n");
+  const { kit, url, board } = await kitBoard(t, [caseFile('a', { order: 1 })], () => ({ turns: [], judgements: [] }), { env: { NODE_OPTIONS: `--import=${pathToFileURL(ends).href}` } });
+
+  const refused = await post(url, '/api/queue');
+
+  assert.notEqual(refused.body.status, 'started', JSON.stringify(refused.body));
+  assert.equal(refused.status, 409, JSON.stringify(refused.body));
+  assert.ok(refused.body.message.includes(join(kit.target, 'queue.log')), refused.body.message);
+  const hold = join(kit.target, 'queue.json');
+  assert.ok(!existsSync(hold) || readJson(hold).pid !== board.pid, 'no hold names the board');
+  assert.equal((await stateOf(url)).queue, null);
 });
 
 test('the state shows a run stopped at the weekly threshold or on a rate-limit error, where, until when, and how it resumes', async (t) => {
