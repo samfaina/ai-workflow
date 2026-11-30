@@ -86,7 +86,7 @@ import { LAUNCH_FILE, launchAuto, launchDetached, LOG_FILE, readLog } from './la
 import { logFolder } from './log-folder.mjs';
 import { Refused } from './refused.mjs';
 import { cites, morningReview, runOrder } from './review.mjs';
-import { fillFromUserEnvironment } from './user-environment.mjs';
+import { fillFromUserEnvironment, USER_VARIABLES } from './user-environment.mjs';
 
 const skillDir = join(dirname(fileURLToPath(import.meta.url)), '..');
 const kitRoot = join(skillDir, '..', '..', '..').replaceAll('\\', '/');
@@ -712,7 +712,8 @@ function due(options) {
   if (options.release && state.due.length > 0) process.exitCode = EXIT_DUE;
 }
 
-const AUTO_LINE = 'node .claude/skills/uat/scripts/run.mjs auto --run <run> --source <clone>';
+const AUTO = 'node .claude/skills/uat/scripts/run.mjs auto';
+const AUTO_LINE = `${AUTO} --run <run> --source <clone>`;
 
 // The state of UAT, as data: the one derivation that `due` prints and `status`
 // renders. With a release, a pass dated before it is due too. With issues, as
@@ -924,7 +925,9 @@ function pauseOf(runDir, launched, running) {
 // ref, or the UAT queue. It prints its address and serves until it is
 // stopped. Its endpoints:
 //
-//   GET  /api/state   the state
+//   GET  /api/state   the state, with each batch's auto line naming the run
+//                     folder a start would make, and the settings a real run
+//                     reads, each set or not, never their values
 //   POST /api/start   { cases: "a,b", ref?: "main" }: one batch, as an unattended run
 //   POST /api/queue   {}: the UAT queue, with no cut-off
 //   POST /api/stop    {}: the queue under way stops after the current case
@@ -949,19 +952,33 @@ async function board(options) {
   if (!/^\d+$/.test(port) || Number(port) > 65535) usage(`board --port takes a port number, or 0 for a free one, not ${port}`);
   const casesDir = resolve(options['cases-dir'] ?? join(skillDir, 'cases'));
   const { lookUp: lookUpIssues, cached: cachedIssues } = openIssues(git(casesDir, ['rev-parse', '--show-toplevel']));
-  // The clone a copied /uat line names: UAT_SOURCE, or a placeholder to fill in.
+  // The clone a copied /uat or auto line names: UAT_SOURCE, or a placeholder to fill in.
   const source = process.env.UAT_SOURCE;
   const clone = source ? quoted(source) : '<clone>';
   const withUatLine = (run) => ({ ...run, uat: `/uat ${clone} ${run.paste}` });
   const target = process.env.UAT_TARGET ? resolve(process.env.UAT_TARGET) : null;
+  // A batch's auto line names the run folder the board would make for it now,
+  // or where it goes under UAT_TARGET while that is not set.
+  const runFolderOf = (batch) => (target ? quoted(nextRunFolder(target, batch)) : `<UAT_TARGET>/${today()}-${batch.cases[0]}`);
+  const withAutoLine = (batch) => ({ ...batch, line: `${AUTO} --run ${runFolderOf(batch)} --source ${clone} ${batch.paste}` });
   const readState = () => {
     const { issues, error } = lookUpIssues();
     const state = stateAtCommit(casesDir, issues);
     const marked = markPassedOver(target, state);
     return {
       ...state,
-      batches: marked.batches.map(withUatLine),
+      batches: marked.batches.map(withUatLine).map(withAutoLine),
       assisted: marked.assisted.map(withUatLine),
+      // The settings a real run reads, each set or not, and why the board
+      // refuses a start for them, or null. No value: a threshold or the token
+      // stays out of every answer. The folders the lines name, which the runs
+      // show already, are the exception.
+      settings: {
+        set: Object.fromEntries(USER_VARIABLES.map((name) => [name, Boolean(process.env[name])])),
+        source: source || null,
+        target,
+        refusal: settingsRefusal(target),
+      },
       ...(error === undefined ? {} : { issuesError: error }),
       runs: target ? runsUnderWay(target) : [],
       reported: reportedRuns(target),
@@ -991,13 +1008,32 @@ function queueUnderWay(target) {
   return { pid: held.pid, startedAt: held.startedAt, stopRequested: existsSync(join(target, STOP_FILE)), log: join(target, QUEUE_LOG) };
 }
 
-// What the board needs before it starts a run for `command`, auto or queue:
-// UAT_TARGET, UAT_SOURCE and both quota thresholds, which the run reads from
-// the environment the board passes on, and nothing under way in `target`.
-function readyToStart(target, command) {
+// The settings the board needs before it starts a run for `command`, auto or
+// queue: UAT_TARGET, UAT_SOURCE and both quota thresholds, which the run reads
+// from the environment the board passes on. Throws why, when one is missing
+// or holds no percent.
+function checkSettings(target, command) {
   if (!target) throw new Refused('the board starts a run only with UAT_TARGET set, where its run folder and the queue\'s worktree go: set it, and start the board again');
   if (!process.env.UAT_SOURCE) throw new Refused('the board starts a run only with UAT_SOURCE set, the scratch app\'s clone: set it, and start the board again');
   thresholdsOf({}, command);
+}
+
+// Why the board refuses to start any run for its settings alone, as
+// checkSettings says it, or null.
+function settingsRefusal(target) {
+  try {
+    checkSettings(target, 'auto');
+    return null;
+  } catch (error) {
+    if (error instanceof Refused) return error.message;
+    throw error;
+  }
+}
+
+// What the board needs before it starts a run for `command`, auto or queue:
+// its settings (checkSettings), and nothing under way in `target`.
+function readyToStart(target, command) {
+  checkSettings(target, command);
   mkdirSync(target, { recursive: true });
   const inWay = inTheWay(target);
   if (inWay) throw new Refused(`${inWay}: two UAT drivers never share the worktree or the quota, so start it once that ends`);
@@ -1670,18 +1706,22 @@ function inTheWay(target) {
 // starts a run, or null when there is none or its process is gone.
 const queueHold = (target) => holderOf(join(target, QUEUE_FILE));
 
-// A new run folder under `target` for `batch`, named from the local date and
-// the batch's first case, with -2, -3 and so on after a run of the same batch
-// that day, so that two runs never share one.
-function newRunFolder(target, batch) {
+// The run folder under `target` the next run of `batch` gets, named from the
+// local date and the batch's first case, with -2, -3 and so on after a run of
+// the same batch that day, so that two runs never share one.
+function nextRunFolder(target, batch) {
   const base = `${today()}-${batch.cases[0]}`;
   for (let n = 1; ; n += 1) {
     const folder = join(target, n === 1 ? base : `${base}-${n}`);
-    if (!existsSync(folder)) {
-      mkdirSync(folder);
-      return folder;
-    }
+    if (!existsSync(folder)) return folder;
   }
+}
+
+// A new run folder under `target` for `batch`, as nextRunFolder names it.
+function newRunFolder(target, batch) {
+  const folder = nextRunFolder(target, batch);
+  mkdirSync(folder);
+  return folder;
 }
 
 // Each run the queue started and cut short among the run folders in `target`,

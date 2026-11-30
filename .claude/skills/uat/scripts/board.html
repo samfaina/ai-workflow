@@ -7,76 +7,161 @@
 <!--
   The UAT board's page, which `run.mjs board` serves. It is static: it reads
   the state from the board's own endpoint, /api/state, every few seconds, and
-  calls nothing but the board's endpoints, named in API below. From it the
-  person starts one batch at a ref, or the UAT queue, asks the queue to stop
-  after the current case, sees why the queue passes over a batch and retries
-  one whose last run did not pass, follows each run's log, copies a /uat line, and
-  reads the morning review of the unreviewed runs, from /api/review, and
-  closes it, one step at a time, from /api/close: each step shows the exact
-  commands it would run, and runs them only once the person confirms them.
+  calls nothing but the board's endpoints, named in API below.
+
+  It is laid out as it is used. A column on the left holds the state of UAT
+  and what starts a real run: the release gate, the settings a real run reads,
+  each set or not, the switch that arms one start, and the UAT queue, with the
+  start of the queue and the request that stops it. Below them, the morning
+  review in one line, and what the board answered to each action, newest
+  first, in view wherever the person is on the page. On the right, the work:
+  the runs under way, each followed by its log, then the due batches, each
+  with the start of it at a ref, the retry of one the queue passes over, and
+  its auto and /uat lines to copy, then the assisted cases, then the morning
+  review of the unreviewed runs, from /api/review, folded to one line until
+  the person opens it, with the steps that close it, from /api/close: each
+  step shows the exact commands it would run, and runs them only once the
+  person confirms them.
 -->
 <style>
+  /* Poimandres. */
   :root {
-    color-scheme: light dark;
-    --bg: #fafaf9; --fg: #1c1917; --muted: #57534e; --line: #e7e5e4; --card: #ffffff;
-    --accent: #2563eb; --bad: #b91c1c; --good: #15803d; --warn: #a16207; --code: #f5f5f4;
-  }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --bg: #0c0a09; --fg: #f5f5f4; --muted: #a8a29e; --line: #292524; --card: #1c1917;
-      --accent: #60a5fa; --bad: #f87171; --good: #4ade80; --warn: #facc15; --code: #292524;
-    }
+    color-scheme: dark;
+    --bg: #1b1e28; --side: #171922; --card: #252b37; --line: #303340;
+    --fg: #e4f0fb; --text: #a6accd; --muted: #767c9d; --code: #1f222d;
+    --accent: #add7ff; --good: #5de4c7; --bad: #d0679d; --warn: #fcc5e9; --real: #fffac2; --ink: #1b1e28;
   }
   * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.5 system-ui, sans-serif; }
-  main { max-width: 64rem; margin: 0 auto; padding: 1.5rem 1rem 4rem; }
-  h1 { font-size: 1.5rem; margin: 0 0 .25rem; }
-  h2 { font-size: 1.15rem; margin: 2rem 0 .75rem; border-bottom: 1px solid var(--line); padding-bottom: .25rem; }
-  h3 { font-size: 1rem; margin: 0 0 .5rem; }
-  .meta, .muted { color: var(--muted); font-size: .875rem; }
-  .card { background: var(--card); border: 1px solid var(--line); border-radius: .5rem; padding: .875rem 1rem; margin: 0 0 .75rem; }
-  .gate { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem 1.5rem; }
-  .bar { flex: 1 1 16rem; height: .5rem; background: var(--line); border-radius: .25rem; overflow: hidden; }
-  .bar > span { display: block; height: 100%; background: var(--good); }
-  .closed { color: var(--bad); font-weight: 600; }
-  .clear { color: var(--good); font-weight: 600; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14.5px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  h1, h2, h3, strong { color: var(--fg); }
+  h1 { font-size: 1.2rem; margin: 0; letter-spacing: -.01em; }
+  h2 { font-size: 1.05rem; margin: 2rem 0 .8rem; display: flex; align-items: center; gap: .6rem; }
+  h3 { font-size: .95rem; margin: 0 0 .4rem; }
+  p { margin: .4rem 0; }
+  .muted, .meta { color: var(--muted); font-size: .85rem; }
+  .small { font-size: .8rem; }
+  code, pre, input[type="text"] { font-family: ui-monospace, "Cascadia Code", Menlo, monospace; }
+  code { font-size: .82em; color: var(--fg); background: var(--code); padding: .08rem .35rem; border-radius: .3rem; }
+  ul, ol { margin: .25rem 0 .5rem; padding-left: 1.2rem; }
+  li::marker { color: var(--muted); }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: .6rem; padding: .9rem 1rem; margin: 0 0 .75rem; }
   .notice { border-left: 3px solid var(--warn); }
-  ul { margin: .25rem 0 .5rem; padding-left: 1.25rem; }
-  code { font: .85em ui-monospace, monospace; background: var(--code); padding: .05rem .3rem; border-radius: .25rem; }
-  .line { display: flex; gap: .5rem; align-items: flex-start; margin: .375rem 0 0; }
-  .line code { flex: 1; padding: .375rem .5rem; overflow-wrap: anywhere; }
-  button { font: inherit; font-size: .8rem; padding: .3rem .7rem; border-radius: .25rem; border: 1px solid var(--line); background: var(--card); color: var(--fg); cursor: pointer; }
-  button:hover { border-color: var(--accent); }
-  button:disabled { opacity: .6; cursor: progress; }
-  button.primary { border-color: var(--accent); color: var(--accent); font-weight: 600; }
-  input { font: .85rem ui-monospace, monospace; padding: .25rem .4rem; border-radius: .25rem; border: 1px solid var(--line); background: var(--bg); color: var(--fg); }
-  .actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin: .5rem 0 0; }
-  .ref { color: var(--warn); font-weight: 600; }
-  pre.log { max-height: 24rem; overflow: auto; margin: .5rem 0 0; padding: .5rem; background: var(--code); border-radius: .25rem; font: .78rem/1.4 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
-  #notice:empty { display: none; }
+  .ok, .clear { color: var(--good); }
+  .error, .closed { color: var(--bad); }
+  .warn { color: var(--warn); }
+  .why { color: var(--muted); font-size: .8rem; }
+  .why.blocked { color: var(--bad); }
+
+  /* Chips carry state: a border and a fill by what they mean. */
+  .chip { --c: var(--text); display: inline-flex; align-items: center; gap: .35rem; font-size: .78rem; font-weight: 600; line-height: 1.45; padding: .12rem .6rem; border-radius: 999px; color: var(--c); background: color-mix(in srgb, var(--c) 16%, var(--card)); border: 1px solid color-mix(in srgb, var(--c) 45%, transparent); white-space: nowrap; }
+  .chip.good { --c: var(--good); } .chip.bad { --c: var(--bad); } .chip.warn { --c: var(--warn); } .chip.real { --c: var(--real); } .chip.accent { --c: var(--accent); }
+  .chip .k { font-weight: 500; opacity: .8; }
+  h2 .chip { font-size: .75rem; }
+  .dot { width: .5rem; height: .5rem; border-radius: 50%; background: currentColor; display: inline-block; flex: none; }
+
+  /* Buttons: secondary with a visible fill, primary solid, a real start set apart. */
+  button { font: inherit; font-size: .8rem; font-weight: 600; padding: .34rem .8rem; border-radius: .4rem; border: 1px solid color-mix(in srgb, var(--fg) 28%, transparent); background: color-mix(in srgb, var(--fg) 8%, var(--card)); color: var(--fg); cursor: pointer; }
+  button:hover:not(:disabled) { border-color: var(--accent); background: color-mix(in srgb, var(--fg) 14%, var(--card)); }
+  button:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  button.primary { background: var(--accent); color: var(--ink); border-color: var(--accent); }
+  button.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 82%, #fff); }
+  button.real { background: color-mix(in srgb, var(--real) 12%, var(--card)); color: var(--real); border: 1.5px solid var(--real); }
+  button.real:hover:not(:disabled) { background: color-mix(in srgb, var(--real) 22%, var(--card)); border-color: var(--real); }
+  button.real.armed { background: var(--real); color: var(--ink); }
+  button:disabled { cursor: not-allowed; background: transparent; color: var(--muted); border: 1px dashed color-mix(in srgb, var(--muted) 70%, transparent); }
+  button.busy { cursor: progress; opacity: .7; }
+  input[type="text"] { font-size: .82rem; padding: .28rem .45rem; border-radius: .35rem; border: 1px solid var(--line); background: var(--code); color: var(--fg); }
+  .actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin: .6rem 0 0; }
+  .actions.real-row { border-left: 2px solid var(--real); padding-left: .65rem; }
+
+  .line { display: flex; gap: .5rem; align-items: flex-start; margin: .4rem 0 0; }
+  .line code { flex: 1; min-width: 0; padding: .4rem .55rem; overflow-wrap: anywhere; border: 1px solid var(--line); }
+  .line .tag { font: 600 .66rem ui-monospace, monospace; color: var(--muted); width: 4.2rem; padding-top: .55rem; flex: none; text-transform: uppercase; letter-spacing: .04em; }
+  .bar, .progress { height: .4rem; background: var(--line); border-radius: 999px; overflow: hidden; }
+  .bar > span, .progress > span { display: block; height: 100%; background: var(--good); border-radius: 999px; }
+  .progress { margin: .55rem 0 .3rem; }
+  pre.log { max-height: 24rem; overflow: auto; margin: .5rem 0 0; padding: .6rem; background: var(--code); border: 1px solid var(--line); border-radius: .4rem; font-size: .76rem; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); }
+  details > summary { cursor: pointer; color: var(--fg); }
   .verdict-Pass { color: var(--good); }
   .verdict-Fail, .verdict-Not\ proven { color: var(--bad); }
-  .error { color: var(--bad); }
-  details.case { background: var(--card); border: 1px solid var(--line); border-radius: .5rem; padding: .5rem 1rem; margin: 0 0 .5rem; }
-  details.case > summary { cursor: pointer; }
+  details.case { background: var(--card); border: 1px solid var(--line); border-radius: .6rem; padding: .55rem 1rem; margin: 0 0 .5rem; }
   details.case.look { border-left: 3px solid var(--bad); }
   .evidence { color: var(--muted); }
   .uncited { color: var(--warn); font-weight: 600; }
+  .head { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; margin: 0 0 .5rem; }
+  .head h3 { margin: 0; }
+  .head.spread { justify-content: space-between; }
+  .idx { display: inline-grid; place-items: center; min-width: 1.45rem; height: 1.45rem; padding: 0 .3rem; border-radius: .35rem; background: var(--code); color: var(--muted); font-size: .75rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+
+  /* The column on the left, the work on the right. */
+  .layout { display: grid; grid-template-columns: 23rem minmax(0, 1fr); gap: 2rem; max-width: 90rem; margin: 0 auto; }
+  .side { position: sticky; top: 0; align-self: start; height: 100vh; overflow: auto; padding: 1.1rem 1.1rem 2rem; background: var(--side); border-right: 1px solid var(--line); }
+  #column { display: flex; flex-direction: column; gap: 1.1rem; margin-top: .9rem; }
+  main { padding: 1.1rem 1rem 4rem 0; min-width: 0; }
+  main > h2:first-child { margin-top: .2rem; }
+  .eyebrow { font-size: .68rem; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .08em; }
+  .eyebrow.real { color: var(--real); }
+  .zone { display: grid; gap: .55rem; }
+  .real-zone { border: 1px solid color-mix(in srgb, var(--real) 40%, transparent); background: color-mix(in srgb, var(--real) 6%, var(--card)); border-radius: .6rem; padding: .85rem 1rem; }
+  .gate-top { display: flex; align-items: baseline; justify-content: space-between; gap: .5rem; flex-wrap: wrap; }
+  .big { font-size: 2rem; font-weight: 700; color: var(--fg); font-variant-numeric: tabular-nums; letter-spacing: -.02em; line-height: 1; }
+  .big .of { font-size: 1rem; font-weight: 500; color: var(--muted); }
+  .settings { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .3rem .65rem; font-size: .8rem; align-items: baseline; }
+  .settings > span:nth-child(odd) { display: flex; align-items: center; gap: .4rem; }
+  .settings code { font-size: .74rem; }
+  .settings .val { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .queue { border-top: 1px solid color-mix(in srgb, var(--real) 30%, transparent); padding-top: .7rem; }
+  .queue h3 { font-size: .9rem; display: flex; align-items: center; gap: .45rem; }
+  .switch { display: flex; align-items: center; gap: .55rem; cursor: pointer; font-weight: 600; color: var(--fg); font-size: .85rem; }
+  .switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+  .switch .track { width: 2.1rem; height: 1.15rem; border-radius: 999px; background: var(--line); position: relative; flex: none; }
+  .switch .track::after { content: ""; position: absolute; top: .15rem; left: .15rem; width: .85rem; height: .85rem; border-radius: 50%; background: var(--fg); transition: transform .15s; }
+  .switch input:checked + .track { background: var(--real); }
+  .switch input:checked + .track::after { transform: translateX(.95rem); background: var(--ink); }
+  .switch input:focus-visible + .track { outline: 2px solid var(--accent); outline-offset: 2px; }
+  @keyframes nudge { from { box-shadow: 0 0 0 0 color-mix(in srgb, var(--real) 70%, transparent); } to { box-shadow: 0 0 0 .7rem transparent; } }
+  .switch.nudge .track { animation: nudge .7s ease-out 2; }
+  .review-strip { display: flex; flex-wrap: wrap; gap: .45rem; align-items: center; }
+  summary .review-strip { display: inline-flex; vertical-align: middle; margin-left: .2rem; }
+  .feed { display: grid; gap: .4rem; font-size: .8rem; }
+  .feed > div { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .1rem .5rem; padding: .45rem .55rem; border-radius: .4rem; background: var(--card); border: 1px solid var(--line); overflow-wrap: anywhere; }
+  .feed > div .dot { margin-top: .45rem; color: var(--good); }
+  .feed > div.refused .dot { color: var(--bad); }
+  .feed > div.latest { border-color: color-mix(in srgb, var(--accent) 60%, transparent); }
+  .feed .when { grid-column: 2; color: var(--muted); font-size: .72rem; }
+  /* The answer to the last action, fixed on screen until dismissed. */
+  #latest:not([hidden]) { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: .5rem; align-items: start; position: fixed; right: 1rem; bottom: 1rem; width: min(32rem, calc(100vw - 2rem)); z-index: 10; padding: .6rem .75rem; border-radius: .6rem; background: var(--card); border: 1px solid var(--line); border-left: 4px solid var(--good); box-shadow: 0 8px 28px rgb(0 0 0 / .45); font-size: .85rem; color: var(--fg); overflow-wrap: anywhere; }
+  #latest.refused { border-left-color: var(--bad); }
+  #latest .dot { margin-top: .45rem; color: var(--good); }
+  #latest.refused .dot { color: var(--bad); }
+  .said { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  @media (max-width: 920px) {
+    .layout { grid-template-columns: 1fr; gap: 0; }
+    .side { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--line); }
+    main { padding: 1.1rem 1rem 6rem; }
+  }
+  @media (prefers-reduced-motion: reduce) { .switch.nudge .track { animation: none; } .switch .track::after { transition: none; } }
 </style>
 </head>
 <body>
-<main>
-  <h1>UAT board</h1>
-  <p class="meta" id="meta">Reading the state of UAT…</p>
-  <p class="card notice" id="notice" role="status"></p>
-  <div id="board"></div>
-</main>
+<div class="layout">
+  <aside class="side">
+    <h1>UAT board</h1>
+    <p class="meta" id="meta">Reading the state of UAT…</p>
+    <div id="column"></div>
+  </aside>
+  <main id="board"></main>
+</div>
+<div id="latest" hidden></div>
+<p class="said" id="said" role="status"></p>
 <script>
 'use strict';
 
 const REFRESH_MS = 5000;
 // The most of a log the page keeps, from its end.
 const LOG_KEPT = 200_000;
+// The most answers the column keeps.
+const ANSWERS_KEPT = 20;
 
 // The board's endpoints, the only places the page calls.
 const API = { state: '/api/state', start: '/api/start', queue: '/api/queue', stop: '/api/stop', retry: '/api/retry', log: '/api/log', review: '/api/review', close: '/api/close' };
@@ -104,6 +189,7 @@ function el(tag, attributes = {}, ...children) {
 const plural = (count, noun, many = `${noun}s`) => `${count} ${count === 1 ? noun : many}`;
 const day = (iso) => iso.slice(0, 10);
 const issues = (numbers) => numbers.map((number) => `#${number}`).join(', ');
+const chip = (kind, ...children) => el('span', { class: `chip ${kind}` }, ...children);
 
 const REASONS = {
   new: 'new: no run in the ledger',
@@ -133,13 +219,23 @@ function copyButton(text) {
   return button;
 }
 
+// A line to copy, under the tag that says where it is pasted.
+const copyLine = (tag, text) => el('div', { class: 'line' }, el('span', { class: 'tag' }, tag), el('code', {}, text), copyButton(text));
+
 const time = (iso) => new Date(iso).toLocaleString();
+
+// What the board answered to each action, newest first: what it did, or why
+// it refused. The column keeps them, and the newest stays fixed on screen,
+// wherever the person is, until they dismiss it.
+let answers = [];
+let latestDismissed = false;
 
 // Says what an action did, or why the board refused it.
 function notify(text, isError = false) {
-  const notice = document.getElementById('notice');
-  notice.textContent = text;
-  notice.classList.toggle('error', isError);
+  answers = [{ text, error: isError, at: new Date().toLocaleTimeString() }, ...answers].slice(0, ANSWERS_KEPT);
+  latestDismissed = false;
+  document.getElementById('said').textContent = text;
+  paint();
 }
 
 // A button that runs `action`, an endpoint call, says what it answered, and
@@ -148,15 +244,71 @@ function actionButton(label, action, describe) {
   const button = el('button', { type: 'button', class: 'primary' }, label);
   button.addEventListener('click', async () => {
     button.disabled = true;
+    button.classList.add('busy');
     try {
       notify(describe(await action()));
     } catch (error) {
       notify(`Refused: ${error.message}`, true);
     }
     button.disabled = false;
+    button.classList.remove('busy');
     refreshNow();
   });
   return button;
+}
+
+// Whether the next real start may go, as the person armed it, for one start,
+// and whether the switch shows where it is, once, after a start pressed unarmed.
+let armed = false;
+let nudge = false;
+
+// The settings a real run reads, as the board names them, and those it needs
+// to start one at all.
+const SETTINGS = [
+  ['UAT_SOURCE', (settings) => settings.source, 'the scratch app\'s clone'],
+  ['UAT_TARGET', (settings) => settings.target, 'where the run folders and the queue\'s worktree go'],
+  ['UAT_MAX_FIVE_HOUR', () => 'set', 'the threshold of the five-hour window'],
+  ['UAT_MAX_WEEKLY', () => 'set', 'the weekly threshold'],
+  ['UAT_GH_TOKEN', () => 'set', 'the token of the scratch repo'],
+];
+const NEEDED = ['UAT_SOURCE', 'UAT_TARGET', 'UAT_MAX_FIVE_HOUR', 'UAT_MAX_WEEKLY'];
+
+// Why a real start would be refused now, said short, or null: a setting it
+// needs, or a run or the queue under way, which the board refuses it for.
+function startBlocked() {
+  const { settings, queue, runs } = lastState;
+  const missing = NEEDED.filter((name) => !settings.set[name]);
+  if (missing.length > 0) return `Needs ${missing.join(', ')}.`;
+  if (settings.refusal) return 'A setting holds no value the board takes: see Real runs.';
+  if (queue) return 'The UAT queue is under way: start it once the queue ends.';
+  const run = runs.find((each) => each.alive && each.by !== null);
+  return run ? `${run.run} is under way: start it once it ends.` : null;
+}
+
+// A button that starts a real run, which runs Claude unattended and spends
+// the plan's quota: set apart, disabled with the reason while the board would
+// refuse it, and run only once real runs are armed, which lasts one start.
+function realButton(label, action, describe) {
+  const blocked = startBlocked();
+  if (blocked) return [el('button', { type: 'button', class: 'real', disabled: '' }, label), el('span', { class: 'why blocked' }, blocked)];
+  const button = el('button', { type: 'button', class: armed ? 'real armed' : 'real' }, label);
+  button.addEventListener('click', async () => {
+    if (!armed) {
+      nudge = true;
+      notify(`Not started: "${label}" runs Claude unattended and spends the plan's quota, so switch on Arm real runs first, then press it again.`, true);
+      return;
+    }
+    armed = false;
+    button.disabled = true;
+    button.classList.add('busy');
+    try {
+      notify(describe(await action()));
+    } catch (error) {
+      notify(`Refused: ${error.message}`, true);
+    }
+    refreshNow();
+  });
+  return [button, armed ? chip('real', 'armed for one start') : el('span', { class: 'why' }, 'Arm real runs first.')];
 }
 
 // The ref typed for each batch, by its --cases list, and the issue typed to
@@ -169,18 +321,18 @@ function startLine(run) {
   input.addEventListener('input', () => refs.set(run.paste, input.value));
   const start = () => call('start', { body: { cases: run.cases.join(','), ref: input.value.trim() || 'main' } });
   const started = (answer) => `Started ${answer.run} at ${answer.ref}, unattended. Its log is ${answer.log}.`;
-  return el('div', { class: 'actions' }, el('label', {}, 'Run it unattended at ', input), actionButton('Start this batch', start, started));
+  return el('div', { class: 'actions real-row' }, el('label', { class: 'small' }, 'Run it unattended at ', input), realButton('Start this batch', start, started));
 }
 
 // The UAT queue: the button that starts it, or while it is under way, the one
 // that asks it to stop, and the queue's own log once the board started one.
-function queueCard({ queue, queueLog }) {
+function queueCard({ queue, queueLog, batches }) {
   const stop = () => call('stop', { body: {} });
   const start = () => call('queue', { body: {} });
   const log = queueLog ? logView(QUEUE_LOG, 'The queue\'s own log') : null;
   if (queue) {
-    return el('div', { class: 'card' },
-      el('h3', {}, 'The UAT queue is under way'),
+    return el('div', { class: 'queue' },
+      el('h3', {}, el('span', { class: 'dot ok' }), 'The UAT queue is under way'),
       el('p', { class: 'muted' }, `Since ${time(queue.startedAt)}, process ${queue.pid}.`),
       queue.stopRequested
         ? el('p', {}, 'A stop request waits for it: the case under way finishes, and the queue starts no other.')
@@ -188,12 +340,94 @@ function queueCard({ queue, queueLog }) {
       log,
     );
   }
-  return el('div', { class: 'card' },
+  const runs = batches.filter((run) => !run.passedOver).length;
+  return el('div', { class: 'queue' },
     el('h3', {}, 'The UAT queue'),
-    el('p', { class: 'muted' }, 'Runs every due batch in run order, one after another, from its own worktree at origin/main, with no cut-off when it starts from here.'),
-    el('div', { class: 'actions' }, actionButton('Start the UAT queue', start, (answer) => `The UAT queue started, process ${answer.pid}. Its own output goes to ${answer.log}.`)),
+    el('p', { class: 'muted' }, `Runs the ${plural(runs, 'due batch', 'due batches')} it does not pass over, in run order, one after another, from its own worktree at origin/main, with no cut-off when it starts from here.`),
+    el('div', { class: 'actions' }, realButton('Start the UAT queue', start, (answer) => `The UAT queue started, process ${answer.pid}. Its own output goes to ${answer.log}.`)),
     log,
   );
+}
+
+// The settings a real run reads, each set or not, with the folders the board
+// names. The board never sends a threshold's value or the token.
+function settingsList(settings) {
+  return el('div', { class: 'settings' }, SETTINGS.map(([name, valueOf, what]) => {
+    const set = settings.set[name];
+    const needed = NEEDED.includes(name);
+    const kind = set ? 'ok' : needed ? 'error' : 'warn';
+    const shown = set ? valueOf(settings) : 'not set';
+    const value = el('span', { class: set ? 'val' : `val ${kind}`, title: `${name}, ${what}: ${shown}` }, shown);
+    return [el('span', { title: what }, el('span', { class: `dot ${kind}` }), el('code', {}, name)), value];
+  }));
+}
+
+// The switch that arms one real start.
+function armSwitch() {
+  const pulse = nudge;
+  nudge = false;
+  const input = el('input', { type: 'checkbox', id: 'arm' });
+  input.checked = armed;
+  input.addEventListener('change', () => {
+    armed = input.checked;
+    paint();
+  });
+  return el('label', { class: pulse ? 'switch nudge' : 'switch', for: 'arm' }, input, el('span', { class: 'track' }), el('span', {}, armed ? 'Armed for one start' : 'Arm real runs'));
+}
+
+// Where a real run starts: what it spends, the settings it reads, the switch
+// that arms it, and the UAT queue.
+function realRuns(state) {
+  const { settings } = state;
+  const missing = NEEDED.filter((name) => !settings.set[name]);
+  return el('section', { class: 'zone real-zone' },
+    el('div', { class: 'eyebrow real' }, 'Real runs'),
+    el('p', { class: 'muted small' }, 'Starting the queue or a batch runs Claude unattended and spends the plan\'s quota, with these settings.'),
+    settingsList(settings),
+    settings.refusal
+      ? el('p', { class: 'error small' }, missing.length > 0 ? `Missing ${missing.join(', ')}: set ${missing.length === 1 ? 'it' : 'them'}, and start the board again.` : `The board refuses a start: ${settings.refusal}.`)
+      : armSwitch(),
+    queueCard(state),
+  );
+}
+
+// The release gate: how many cases have passed, and whether any is due.
+function gateSummary(state) {
+  const passed = state.passed.length;
+  const since = state.release ? `since the latest release tag, ${state.release.name}` : 'for what they hold now, and there is no release tag yet';
+  const percent = state.cases === 0 ? 0 : Math.round((passed / state.cases) * 100);
+  return el('section', { class: 'zone' },
+    el('div', { class: 'gate-top' },
+      el('span', { class: 'big' }, String(passed), el('span', { class: 'of' }, ` / ${state.cases}`)),
+      state.gate === 'clear'
+        ? chip('good', 'The release gate is clear')
+        : chip('bad', `The release gate is closed: ${state.due.length} due`)),
+    el('div', { class: 'bar', role: 'img', 'aria-label': `${percent}% passed` }, el('span', { style: `width: ${percent}%` })),
+    el('span', { class: 'muted small' }, `UAT cases have passed ${since}.`),
+    state.issuesError ? el('p', { class: 'card notice small' }, 'Tracking issues were not looked up: ', el('code', {}, state.issuesError)) : null,
+  );
+}
+
+// What the board answered, newest first.
+function answerList() {
+  if (answers.length === 0) return el('p', { class: 'muted small' }, 'What each action did, or why the board refused it, shows here.');
+  return el('div', { class: 'feed' }, answers.map((answer, i) => el('div', { class: `${answer.error ? 'refused' : ''}${i === 0 ? ' latest' : ''}` },
+    el('span', { class: 'dot' }), el('span', {}, answer.text), el('span', { class: 'when' }, answer.at))));
+}
+
+// The newest answer, fixed on screen until dismissed.
+function paintLatest() {
+  const latest = document.getElementById('latest');
+  const [answer] = answers;
+  latest.hidden = !answer || latestDismissed;
+  if (latest.hidden) return latest.replaceChildren();
+  const dismiss = el('button', { type: 'button' }, 'Dismiss');
+  dismiss.addEventListener('click', () => {
+    latestDismissed = true;
+    paintLatest();
+  });
+  latest.className = answer.error ? 'refused' : '';
+  latest.replaceChildren(el('span', { class: 'dot' }), el('span', {}, answer.text), dismiss);
 }
 
 // Each log as the page has read it: a run's by its run folder name, which
@@ -232,7 +466,7 @@ async function followLog(key) {
 // The log `key`, folded away until the person opens it, then followed.
 function logView(key, label = 'Log') {
   const log = logOf(key);
-  const details = el('details', { 'data-keep': 'log' }, el('summary', {}, label), el('pre', { class: 'log', 'data-log-of': key }, log.text));
+  const details = el('details', { 'data-keep': 'log' }, el('summary', { class: 'small' }, label), el('pre', { class: 'log', 'data-log-of': key }, log.text));
   details.open = log.open;
   details.addEventListener('toggle', () => {
     log.open = details.open;
@@ -245,7 +479,7 @@ function logView(key, label = 'Log') {
 const offMain = (run) => (run.ref && run.ref !== 'main' ? run.ref : null);
 
 // The ref of `run`, a run or a case of the review, marked, when it is not main.
-const atRef = (run) => (offMain(run) ? [' at ', el('span', { class: 'ref' }, run.ref)] : []);
+const atRef = (run) => (offMain(run) ? [' at ', el('span', { class: 'warn' }, run.ref)] : []);
 
 // Who started the run, and at what ref when it is not main.
 function startedBy(run) {
@@ -262,20 +496,29 @@ const STOPPED = {
 // The run's pause on the quota, if any: its wait, or its stop and how it resumes.
 function pauseItems(run) {
   const items = [];
-  if (run.waiting) items.push(el('li', { class: 'notice' }, `Waiting for the five-hour window to reset, until ${time(run.waiting.until)}, ${run.waiting.what}.`));
+  if (run.waiting) items.push(el('li', { class: 'warn' }, `Waiting for the five-hour window to reset, until ${time(run.waiting.until)}, ${run.waiting.what}.`));
   if (run.stopped) {
     const { stopped } = run;
     const resume = stopped.resume.by === 'queue'
       ? ' The next UAT queue resumes it from its restore point.'
       : [' It resumes from its restore point with ', el('code', {}, stopped.resume.line), '.'];
-    items.push(el('li', { class: 'notice' }, (STOPPED[stopped.reason] ?? ((s) => `It stopped ${s.what}: ${s.reason}.`))(stopped), resume));
+    items.push(el('li', { class: 'warn' }, (STOPPED[stopped.reason] ?? ((s) => `It stopped ${s.what}: ${s.reason}.`))(stopped), resume));
   }
   return items;
 }
 
-function tracking(run) {
-  if (run.tracking === null) return 'Tracking issue: not looked up.';
-  return run.tracking.length === 0 ? 'Tracking issue: none open.' : `Tracking issue: ${issues(run.tracking)}`;
+// The run's "UAT batch N" issues, as a chip each, or why there is none to show.
+function trackingChips(run) {
+  if (run.tracking === null) return chip('', 'tracking issue not looked up');
+  return run.tracking.map((number) => chip('accent', el('span', { class: 'k' }, 'tracked in'), `#${number}`));
+}
+
+// Whether the batch needs UAT_GH_TOKEN, and whether the board has it.
+function tokenChip(run, settings) {
+  if (!run.needsToken) return null;
+  return settings.set.UAT_GH_TOKEN
+    ? chip('good', el('span', { class: 'dot' }), 'UAT_GH_TOKEN', el('span', { class: 'k' }, 'needed, set'))
+    : chip('bad', el('span', { class: 'dot' }), 'UAT_GH_TOKEN', el('span', { class: 'k' }, 'needed, not set'));
 }
 
 // Why the UAT queue passes the run over, as the state says, or nothing when
@@ -288,36 +531,59 @@ function passedOverItem(run) {
   const retry = () => call('retry', { body: { cases: run.cases.join(',') } });
   const retried = (answer) => `Retried ${answer.run}: the next UAT queue runs --cases ${run.cases.join(',')} again.`;
   const canRetry = passedOver.reason === 'failed' && passedOver.lastRun.run !== null;
-  return el('li', { class: 'notice' }, `The UAT queue passes it over: ${passedOver.why}.`,
+  return el('div', {}, el('p', { class: 'warn' }, `The UAT queue passes it over: ${passedOver.why}.`),
     canRetry ? el('div', { class: 'actions' }, actionButton('Retry this batch', retry, retried)) : null,
   );
 }
 
-// A batch, or an assisted run: the same fields, and a token line for a batch.
+// Whether each batch's list of due cases is open, by its --cases list, as the
+// person left it: until they open or fold it, a short list is open.
+const dueOpen = new Map();
+const DUE_SHOWN = 5;
+
+// A run's due cases, folded when the list is long.
+function dueList(run) {
+  const list = el('ul', {}, run.due.map(dueItem));
+  const details = el('details', { 'data-keep': 'due' }, el('summary', { class: 'small' }, `${plural(run.due.length, 'case')} due`), list);
+  details.open = dueOpen.get(run.paste) ?? run.due.length <= DUE_SHOWN;
+  details.addEventListener('toggle', () => dueOpen.set(run.paste, details.open));
+  return details;
+}
+
+// A batch, or an assisted run: the same fields, and for a batch its start, a
+// line for auto and the placeholders it keeps while a setting is missing.
 function runCard(run, index, { batch }) {
-  return el('div', { class: 'card' },
-    el('h3', {}, `${index + 1}. From `, el('code', {}, run.cases[0]), `, ${plural(run.cases.length, 'case')}`),
-    el('ul', {},
-      passedOverItem(run),
-      el('li', {}, tracking(run)),
-      batch ? el('li', {}, el('code', {}, 'UAT_GH_TOKEN'), run.needsToken ? ': needed, since a case runs gh or reaches GitHub.' : ': not needed.') : null,
-      el('li', {}, 'Due:', el('ul', {}, run.due.map(dueItem))),
-      run.runsToo.length === 0 ? null : el('li', {}, 'Runs too, for the restore points the due cases start from: ', run.runsToo.join(', ')),
+  const { settings } = lastState;
+  const placeholders = ['UAT_TARGET', 'UAT_SOURCE'].filter((name) => !settings.set[name]);
+  return el('div', { class: run.passedOver ? 'card notice' : 'card' },
+    el('div', { class: 'head' },
+      el('span', { class: 'idx' }, String(index + 1)), el('h3', {}, el('code', {}, run.cases[0])),
+      chip('', plural(run.cases.length, 'case')),
+      batch ? tokenChip(run, settings) : chip('accent', 'assisted'),
+      trackingChips(run),
+      run.passedOver ? chip('warn', el('span', { class: 'dot' }), 'the queue passes it over') : null,
     ),
+    passedOverItem(run),
+    dueList(run),
+    run.runsToo.length === 0 ? null : el('p', { class: 'muted small' }, 'Runs too, for the restore points the due cases start from: ', run.runsToo.join(', ')),
     batch ? startLine(run) : null,
-    batch ? el('div', { class: 'line' }, el('code', {}, run.line), copyButton(run.line)) : null,
-    el('div', { class: 'line' }, el('code', {}, run.uat), copyButton(run.uat)),
+    batch ? copyLine('terminal', run.line) : null,
+    copyLine('claude', run.uat),
+    batch && placeholders.length > 0 ? el('p', { class: 'error small' }, `The lines keep a placeholder for ${placeholders.join(' and ')}, which the board does not have.`) : null,
   );
 }
 
 function runUnderWay(run) {
   const done = run.verdicts.length;
-  const liveness = run.by === null ? null : el('li', {}, run.alive ? 'Its process is running.' : 'No process runs it now: it is left under way, without its report.');
+  const state = run.by === null ? null : run.alive ? chip('good', el('span', { class: 'dot' }), 'running') : chip('bad', el('span', { class: 'dot' }), 'no process');
   return el('div', { class: 'card' },
-    el('h3', {}, el('code', {}, run.run), atRef(run), ` — ${done} of ${run.cases} cases done`),
-    el('p', { class: 'muted' }, `${run.folder}, started ${run.createdAt}${startedBy(run)}`),
+    el('div', { class: 'head spread' },
+      el('h3', {}, el('code', {}, run.run), atRef(run)),
+      el('span', { class: 'review-strip' }, run.waiting ? chip('warn', 'waiting for the window') : null, run.stopped ? chip('warn', 'stopped on the quota') : null, state)),
+    el('div', { class: 'progress', role: 'img', 'aria-label': `${done} of ${run.cases} cases done` }, el('span', { style: `width: ${run.cases === 0 ? 0 : Math.round((done / run.cases) * 100)}%` })),
+    el('p', { class: 'muted' }, `${done} of ${run.cases} cases done. ${run.folder}, started ${run.createdAt}${startedBy(run)}.`),
     el('ul', {},
-      liveness,
+      run.by !== null && !run.alive ? el('li', {}, 'No process runs it now: it is left under way, without its report.') : null,
       pauseItems(run),
       el('li', {}, 'On ', el('code', {}, run.current.case), run.current.started ? ': its step is under way.' : ': not started yet.'),
       done === 0 ? null : el('li', {}, 'Verdicts so far:', el('ul', {}, run.verdicts.map((v) => el('li', {},
@@ -333,6 +599,9 @@ function runUnderWay(run) {
 
 // The morning review as the page last read it, and why the last read failed.
 let review = { value: null, error: null };
+// Whether the full review is open, as the person left it: folded to one line
+// until they open it.
+let reviewShown = false;
 // Whether each case of the review is open, by its run and case, as the person
 // left it: until they open or fold it, a case that needs a look is open and a
 // clean pass is folded.
@@ -354,9 +623,9 @@ function reviewCase(entry) {
   const key = `${entry.run}/${entry.case}`;
   const details = el('details', { class: entry.look.length > 0 ? 'case look' : 'case', 'data-keep': 'review' },
     el('summary', {}, el('strong', { class: `verdict-${entry.verdict}` }, entry.verdict), ': ', entry.title, ' — ', el('code', {}, entry.run), atRef(entry)),
-    entry.look.length === 0 ? null : el('ul', {}, entry.look.map((reason) => el('li', { class: 'notice' }, (LOOK[reason] ?? (() => reason))(entry)))),
+    entry.look.length === 0 ? null : el('ul', {}, entry.look.map((reason) => el('li', { class: 'warn' }, (LOOK[reason] ?? (() => reason))(entry)))),
     el('p', {}, 'Case ', el('code', {}, entry.case), '. ', entry.line),
-    titledList('Assertions', entry.assertions.map((a) => el('li', {}, `${a.ok ? 'pass' : 'fail'}: ${a.name}${a.detail ? `: ${a.detail}` : ''}`))),
+    titledList('Assertions', entry.assertions.map((a) => el('li', {}, el('span', { class: a.ok ? 'ok' : 'error' }, a.ok ? 'pass' : 'fail'), `: ${a.name}${a.detail ? `: ${a.detail}` : ''}`))),
     titledList('Criteria', entry.criteria.map((c) => el('li', {},
       `${c.result}: ${c.criterion}`,
       el('div', { class: 'evidence' }, 'Evidence: ', c.evidence, c.cited ? null : el('span', { class: 'uncited' }, ' (cites nothing)')),
@@ -377,8 +646,45 @@ function reviewCase(entry) {
   return details;
 }
 
-// The morning review: the unreviewed runs, each case that needs a look, open,
-// then each clean pass, folded.
+// The cases of the review that need a look, and the clean passes.
+function reviewCounts() {
+  const cases = review.value?.cases ?? [];
+  const look = cases.filter((entry) => entry.look.length > 0).length;
+  return { runs: review.value?.runs.length ?? 0, look, clean: cases.length - look };
+}
+
+// The review in one line: how many cases need a look and how many passed clean.
+function reviewChips({ look, clean }) {
+  return [
+    chip(look > 0 ? 'bad' : 'good', `${plural(look, 'case needs', 'cases need')} a look`),
+    chip('good', plural(clean, 'clean pass', 'clean passes')),
+  ];
+}
+
+// Opens the full review, and brings it into view.
+function openReview() {
+  reviewShown = true;
+  paint();
+  document.getElementById('review')?.scrollIntoView({ behavior: 'smooth' });
+}
+
+// The morning review in the column: one line, one click from the full review.
+function reviewNotice() {
+  const counts = reviewCounts();
+  let line;
+  if (review.value === null) line = el('p', { class: review.error ? 'error small' : 'muted small' }, review.error ? `The review could not be read: ${review.error}` : 'Reading the review…');
+  else if (counts.runs === 0) line = el('p', { class: 'muted small' }, 'Nothing to review: every finished run\'s ledger change is on origin/main.');
+  else {
+    const open = el('button', { type: 'button' }, 'Open the review');
+    open.addEventListener('click', openReview);
+    line = el('div', { class: 'review-strip' }, reviewChips(counts), open);
+  }
+  return el('section', { class: 'zone' }, el('div', { class: 'eyebrow' }, 'Morning review'), line);
+}
+
+// The morning review: the unreviewed runs, folded to one line until the
+// person opens it, then each case that needs a look, open, each clean pass,
+// folded, and the steps that close it.
 function reviewSection() {
   const again = el('button', { type: 'button' }, 'Read the review again');
   again.addEventListener('click', () => readReview());
@@ -393,18 +699,24 @@ function reviewSection() {
   }
   const look = cases.filter((entry) => entry.look.length > 0);
   const clean = cases.filter((entry) => entry.look.length === 0);
-  return [
-    error,
-    stale,
-    el('p', { class: 'muted' }, `${plural(runs.length, 'unreviewed run')}, whose ledger change is not on origin/main at ${main.slice(0, 12)}: ${look.length} ${look.length === 1 ? 'case needs' : 'cases need'} a look, and ${plural(clean.length, 'clean pass', 'clean passes')} ${clean.length === 1 ? 'is' : 'are'} folded.`),
+  const details = el('details', { class: 'card', 'data-keep': 'review-shown' },
+    el('summary', {}, el('span', { class: 'review-strip' }, reviewChips(reviewCounts()), el('span', { class: 'muted' }, reviewShown ? 'Fold the review' : 'Open the full review'))),
+    el('p', { class: 'muted' }, `${plural(runs.length, 'unreviewed run')}, whose ledger change is not on origin/main at ${main.slice(0, 12)}:`),
     el('ul', {}, runs.map((run) => el('li', {}, el('code', {}, run.run), atRef(run), `, ${plural(run.cases.length, 'case')}, started ${run.createdAt}${run.by ? ` by the ${run.by}` : ''}: ${run.folder}`))),
     el('div', { class: 'actions' }, again),
-    el('h3', {}, look.length === 0 ? 'No case needs a look' : `${plural(look.length, 'case needs', 'cases need')} a look`),
+    el('h3', { style: 'margin-top: 1rem' }, look.length === 0 ? 'No case needs a look' : `${plural(look.length, 'case needs', 'cases need')} a look`),
     look.map(reviewCase),
-    el('h3', {}, `${plural(clean.length, 'clean pass', 'clean passes')}: every assertion passed and no drift`),
+    el('h3', { style: 'margin-top: 1rem' }, `${plural(clean.length, 'clean pass', 'clean passes')}: every assertion passed and no drift`),
     clean.map(reviewCase),
     closingSection(),
-  ];
+  );
+  details.open = reviewShown;
+  details.addEventListener('toggle', () => {
+    if (reviewShown === details.open) return;
+    reviewShown = details.open;
+    paint();
+  });
+  return [error, stale, details];
 }
 
 // The steps that close the review, in their order, each with what it does.
@@ -474,13 +786,13 @@ function stepCard(step, plan, run) {
   };
   const ran = (answer) => `Ran ${plural(answer.results.length, 'command')}: ${answer.results.map((each) => each.output || each.line).join('; ')}`;
   return el('div', { class: 'card' },
-    plan.warning ? el('p', { class: 'notice' }, `First: ${plan.warning}.`) : null,
+    plan.warning ? el('p', { class: 'warn' }, `First: ${plan.warning}.`) : null,
     (plan.links ?? []).length === 0 ? null : el('ul', {}, plan.links.map((link) => el('li', {}, 'Links ', el('code', {}, `--cases ${link.cases.join(',')}`), ` to the open issue ${issues([link.issue])}, and runs no command for it.`))),
     plan.files ? titledList('It commits', plan.files.map((file) => el('li', {}, el('code', {}, file)))) : null,
     plan.commands.map((command) => el('div', {},
       el('p', { class: 'muted' }, `In ${command.cwd}:`),
       el('pre', { class: 'log' }, command.line),
-      command.input === undefined ? null : el('details', { open: '', 'data-keep': 'input' }, el('summary', {}, 'Its input, on stdin'), el('pre', { class: 'log' }, command.input)),
+      command.input === undefined ? null : el('details', { open: '', 'data-keep': 'input' }, el('summary', { class: 'small' }, 'Its input, on stdin'), el('pre', { class: 'log' }, command.input)),
     )),
     el('div', { class: 'actions' }, actionButton(plan.commands.length === 0 ? 'Link them' : `Run ${plural(plan.commands.length, 'command')}`, runIt, ran)),
     step === 'issue' ? linkForm(plan) : null,
@@ -523,7 +835,7 @@ function elsewhereNotice() {
 function stepItem(step, read, run) {
   if (!read) return el('p', { class: 'muted' }, 'Once the step before it is done.');
   if (read.error) return el('p', { class: 'error' }, `Refused: ${read.error}`);
-  return read.value.status === 'done' ? el('p', {}, doneText(step, read.value)) : stepCard(step, read.value, run);
+  return read.value.status === 'done' ? el('p', { class: 'ok' }, doneText(step, read.value)) : stepCard(step, read.value, run);
 }
 
 // Clean for each run whose pull request is open, merged or not, as the state
@@ -540,7 +852,7 @@ function closingSection() {
   const again = el('button', { type: 'button' }, 'Read the steps again');
   again.addEventListener('click', () => readClosing());
   return [
-    el('h3', {}, 'Close the review'),
+    el('h3', { style: 'margin-top: 1rem' }, 'Close the review'),
     el('p', { class: 'muted' }, 'Each step shows the commands it runs, which run only when you press its button. Nothing leaves this machine before that.'),
     el('div', { class: 'actions' }, again),
     elsewhereNotice(),
@@ -550,47 +862,59 @@ function closingSection() {
   ];
 }
 
+// A section's title, with how many it holds when that says something.
+const sectionTitle = (title, count, id) => el('h2', id ? { id } : {}, title, count === null ? null : chip('', String(count)));
+
+// The column: the state of UAT and what starts a real run, the review in one
+// line and what the board answered. And the work: the runs under way, the
+// due batches and assisted cases, the morning review and the passes.
 function render(state) {
   const passed = state.passed.length;
-  const since = state.release ? `since the latest release tag, ${state.release.name}` : 'for what they hold now, and there is no release tag yet';
-  const gate = state.gate === 'clear'
-    ? el('span', { class: 'clear' }, 'The release gate is clear: no case is due.')
-    : el('span', { class: 'closed' }, `The release gate is closed: ${plural(state.due.length, 'case')} ${state.due.length === 1 ? 'is' : 'are'} due.`);
-  const percent = state.cases === 0 ? 0 : Math.round((passed / state.cases) * 100);
-  return [
-    el('div', { class: 'card gate' },
-      el('span', {}, el('strong', {}, `${passed} of ${state.cases}`), ` UAT cases have passed ${since}.`),
-      el('div', { class: 'bar', role: 'img', 'aria-label': `${percent}% passed` }, el('span', { style: `width: ${percent}%` })),
-      gate,
-    ),
-    state.issuesError ? el('div', { class: 'card notice' }, 'Tracking issues were not looked up: ', el('code', {}, state.issuesError)) : null,
-    queueCard(state),
-    el('h2', {}, 'Runs under way'),
+  const counts = reviewCounts();
+  const column = [
+    gateSummary(state),
+    realRuns(state),
+    reviewNotice(),
+    el('section', { class: 'zone' }, el('div', { class: 'eyebrow' }, 'What the board answered'), answerList()),
+  ];
+  const work = [
+    sectionTitle('Runs under way', state.runs.length),
     state.runs.length === 0 ? el('p', { class: 'muted' }, 'No run is under way in UAT_TARGET.') : state.runs.map(runUnderWay),
-    el('h2', {}, 'Morning review'),
-    reviewSection(),
-    el('h2', {}, 'UAT batches'),
+    sectionTitle('UAT batches', state.batches.length),
     state.batches.length === 0
       ? el('p', { class: 'muted' }, 'No batch is due.')
-      : [el('p', { class: 'muted' }, `${plural(state.batches.length, 'batch', 'batches')}, in run order. Each runs in a run folder of its own, unattended with auto or with /uat.`), state.batches.map((run, i) => runCard(run, i, { batch: true }))],
-    el('h2', {}, 'Assisted UAT cases'),
+      : [el('p', { class: 'muted' }, 'In run order. Each runs in a run folder of its own, unattended with auto, or with /uat in a Claude Code session.'), state.batches.map((run, i) => runCard(run, i, { batch: true }))],
+    sectionTitle('Assisted UAT cases', state.assisted.length),
     state.assisted.length === 0
       ? el('p', { class: 'muted' }, 'No assisted case is due.')
-      : [el('p', { class: 'muted' }, `${plural(state.assisted.length, 'run')}, in run order, grouped as batches are. Each runs only with a person, through /uat.`), state.assisted.map((run, i) => runCard(run, i, { batch: false }))],
-    el('h2', {}, 'Passed'),
+      : [el('p', { class: 'muted' }, 'In run order, grouped as batches are. Each runs only with a person, through /uat.'), state.assisted.map((run, i) => runCard(run, i, { batch: false }))],
+    sectionTitle('Morning review', counts.runs === 0 ? null : counts.look + counts.clean, 'review'),
+    reviewSection(),
+    sectionTitle('Passed', passed),
     el('details', {}, el('summary', {}, `${plural(passed, 'case')} passed`),
       el('ul', {}, state.passed.map((entry) => el('li', {}, el('code', {}, entry.case), `: Pass on ${day(entry.date)}${entry.issue === undefined ? '' : `, ${issues([entry.issue])}`}`))),
     ),
   ];
+  return { column, work };
 }
 
 // Keeps what the person opened open across a refresh. A log keeps its own.
 const otherDetails = () => [...document.querySelectorAll('details:not([data-keep])')];
 
-// The ref field the person is typing in, to give it back its focus after a refresh.
-function focusedRef() {
+// The field the person is in, by its id or its ref, to give it back its
+// focus, and a text field its selection, after a refresh.
+function focusedField() {
   const active = document.activeElement;
-  return active?.dataset?.refOf === undefined ? null : { key: active.dataset.refOf, start: active.selectionStart, end: active.selectionEnd };
+  if (active?.dataset?.refOf !== undefined) return { ref: active.dataset.refOf, start: active.selectionStart, end: active.selectionEnd };
+  return active?.id ? { id: active.id } : null;
+}
+
+function refocus(focused) {
+  if (!focused) return;
+  if (focused.id) return document.getElementById(focused.id)?.focus();
+  const input = [...document.querySelectorAll('input[data-ref-of]')].find((each) => each.dataset.refOf === focused.ref);
+  input?.focus();
+  input?.setSelectionRange(focused.start, focused.end);
 }
 
 let timer = null;
@@ -599,18 +923,17 @@ let lastState = null;
 let runsSeen = null;
 
 // Shows `lastState` and the review, keeping what the person opened and the
-// ref field they are typing in.
+// field they are in.
 function paint() {
   if (lastState === null) return;
   const opened = otherDetails().map((details) => details.open);
-  const focused = focusedRef();
-  document.getElementById('board').replaceChildren(...render(lastState).flat(Infinity).filter(Boolean));
+  const focused = focusedField();
+  const { column, work } = render(lastState);
+  document.getElementById('column').replaceChildren(...column.flat(Infinity).filter(Boolean));
+  document.getElementById('board').replaceChildren(...work.flat(Infinity).filter(Boolean));
   otherDetails().forEach((details, i) => { details.open = opened[i] ?? false; });
-  if (focused) {
-    const input = [...document.querySelectorAll('input[data-ref-of]')].find((each) => each.dataset.refOf === focused.key);
-    input?.focus();
-    input?.setSelectionRange(focused.start, focused.end);
-  }
+  refocus(focused);
+  paintLatest();
 }
 
 // Reads the review anew, which fetches origin/main, so the page reads it when
@@ -641,7 +964,7 @@ async function refresh() {
       readReview();
     }
     for (const key of [...state.runs.map((run) => run.run), ...(state.queueLog ? [QUEUE_LOG] : [])]) if (logOf(key).open) followLog(key);
-    meta.textContent = `Built from commit ${state.commit}. Read at ${new Date().toLocaleTimeString()}, every ${REFRESH_MS / 1000} seconds.`;
+    meta.textContent = `Built from commit ${state.commit.slice(0, 12)}. Read at ${new Date().toLocaleTimeString()}, every ${REFRESH_MS / 1000} seconds.`;
     meta.classList.remove('error');
   } catch (error) {
     meta.textContent = `Could not read the state: ${error.message}`;

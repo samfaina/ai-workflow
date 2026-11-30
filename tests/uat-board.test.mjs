@@ -311,6 +311,62 @@ test('when gh cannot list the issues, the board still serves the state, with no 
   assert.match(body.issuesError, /gh auth login/);
 });
 
+test('the state names each setting a real run reads as set or not, never a threshold\'s value, and why the board refuses a start for them', async (t) => {
+  const run = makeRun(t, [caseFile('a', { order: 1 })]);
+  commitKit(run);
+  const gh = fakeGh(run.root, []);
+  const target = tempDir(t);
+  const clone = join(run.root, 'my clone');
+  const env = { ...gh.env, UAT_SOURCE: clone, UAT_TARGET: target, UAT_MAX_FIVE_HOUR: '87.25' };
+  delete env.UAT_MAX_WEEKLY;
+  delete env.UAT_GH_TOKEN;
+
+  const { output } = await startBoard(t, env, '--cases-dir', run.casesDir);
+  const { settings } = (await getJson(new URL('/api/state', output.url))).body;
+
+  assert.deepEqual(settings.set, { UAT_SOURCE: true, UAT_TARGET: true, UAT_GH_TOKEN: false, UAT_MAX_FIVE_HOUR: true, UAT_MAX_WEEKLY: false });
+  assert.equal(settings.source, clone);
+  assert.ok(sameFolder(settings.target, target));
+  assert.match(settings.refusal, /UAT_MAX_WEEKLY/);
+  assert.ok(!JSON.stringify(settings).includes('87.25'), 'no threshold\'s value');
+});
+
+test('each batch\'s auto line names the run folder the board would make for it under UAT_TARGET, the next free one, and the clone in UAT_SOURCE', async (t) => {
+  const run = makeRun(t, [caseFile('a', { order: 1 })]);
+  commitKit(run);
+  const gh = fakeGh(run.root, []);
+  const target = tempDir(t);
+  const clone = join(run.root, 'my clone');
+
+  const { output } = await startBoard(t, { ...gh.env, UAT_SOURCE: clone, UAT_TARGET: target }, '--cases-dir', run.casesDir);
+  const lineOf = async () => (await getJson(new URL('/api/state', output.url))).body.batches[0].line;
+  const line = await lineOf();
+
+  const folder = line.match(/ auto --run ("[^"]+"|\S+) --source /)?.[1].replaceAll('"', '');
+  assert.ok(folder, line);
+  assert.ok(sameFolder(dirname(folder), target), 'a run folder under UAT_TARGET');
+  assert.match(basename(folder), /^\d{8}-a$/);
+  assert.ok(line.endsWith(` --source "${clone}" --cases a`), line);
+  mkdirSync(folder);
+  assert.ok((await lineOf()).includes(`${folder}-2`), 'once that folder exists, the next one');
+});
+
+test('with no setting, the state says the board refuses a start for UAT_TARGET, and the auto line keeps a placeholder for each', async (t) => {
+  const run = makeRun(t, [caseFile('a', { order: 1 })]);
+  commitKit(run);
+  const gh = fakeGh(run.root, []);
+  const env = { ...gh.env };
+  for (const name of USER_VARIABLES) delete env[name];
+
+  const { output } = await startBoard(t, env, '--cases-dir', run.casesDir);
+  const { body } = await getJson(new URL('/api/state', output.url));
+
+  assert.deepEqual(Object.values(body.settings.set), USER_VARIABLES.map(() => false));
+  assert.deepEqual([body.settings.source, body.settings.target], [null, null]);
+  assert.match(body.settings.refusal, /UAT_TARGET/);
+  assert.match(body.batches[0].line, /^node \.claude\/skills\/uat\/scripts\/run\.mjs auto --run <UAT_TARGET>\/\d{8}-a --source <clone> --cases a$/);
+});
+
 // The runs the board starts: a board served from a throwaway kit whose main is
 // pushed to a bare origin, as the UAT queue's tests use, with the fake claude
 // replaying `script` and the fake gh on PATH.
