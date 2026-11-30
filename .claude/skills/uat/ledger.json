@@ -125,6 +125,13 @@
     "kitCommit": "a079eb964d8b7bc77dd6a64ba1639eb50b3b02bc",
     "date": "2026-11-26T13:31:37.944Z"
   },
+  "aw-intake-refactor": {
+    "verdict": "Pass",
+    "fingerprint": "c6faea30a3d091e408b1151eda7251d6050a5a931a174bfa2f28efe3cd9115db",
+    "kitCommit": "929090d32a3ad6ec2f1526f6ca48581faa460c63",
+    "date": "2026-11-30T15:09:12.150Z",
+    "issue": 275
+  },
   "aw-intake-security": {
     "verdict": "Pass",
     "fingerprint": "264827bcfef32c2e989f24ad677b79aeb4b097baf584df3919d82383529cadc4",
