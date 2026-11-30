@@ -204,6 +204,13 @@
     "kitCommit": "4cfc50ce311dfff2fa48996b1c99b0fecead22be",
     "date": "2026-11-25T15:11:45.064Z"
   },
+  "aw-ship-guard-failed": {
+    "verdict": "Pass",
+    "fingerprint": "beac5033d71de592c13a6ab5a0b0e7bfde2ec3458d7f89bb57bb0e1a1a6769e6",
+    "kitCommit": "4a9051a5226054c6ac34fca4fdbd39b831a8d2b9",
+    "date": "2026-11-30T17:10:46.592Z",
+    "issue": 279
+  },
   "aw-ship-merge-review-host": {
     "verdict": "Pass",
     "fingerprint": "b57f8b632d330571771d2de0988991b45cb4563f13f974e3fc812085bf05adaa",
