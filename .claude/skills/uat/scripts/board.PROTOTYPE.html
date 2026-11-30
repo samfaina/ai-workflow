@@ -1,0 +1,728 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PROTOTYPE — UAT board layouts (#272)</title>
+<!--
+  PROTOTYPE, throwaway. Not the board. Issue #272.
+
+  Layouts of the UAT board's page, drawn from fixture states, to choose the
+  direction before board.html changes. Open this file in a browser: it calls
+  no endpoint, and every action is simulated in memory. Variant B is the one
+  under work; A and C stay for comparison.
+
+  ?variant=a|b|c        the layout
+  ?state=empty|underway|unreviewed|passedover   the fixture state
+  ?settings=ok|no-source|no-thresholds          which settings the board has
+  ?palette=poimandres|ayu-dark|tokyo-night|mocha|macchiato|rose-pine   the colour theme
+
+  It assumes one API change: /api/state names the settings a real run reads
+  (UAT_SOURCE, UAT_TARGET, UAT_MAX_FIVE_HOUR, UAT_MAX_WEEKLY), so that the page
+  can say which is missing before a start is pressed.
+-->
+<style>
+  /* Palettes: each sets every token. Poimandres is the default. */
+  :root, :root[data-palette="poimandres"] {
+    color-scheme: dark;
+    --bg: #1b1e28; --panel: #171922; --card: #252b37; --line: #303340;
+    --fg: #e4f0fb; --text: #a6accd; --muted: #767c9d; --code: #1f222d;
+    --accent: #add7ff; --good: #5de4c7; --bad: #d0679d; --warn: #fcc5e9; --real: #fffac2; --on-real: #1b1e28;
+  }
+  :root[data-palette="tokyo-night"] {
+    color-scheme: dark;
+    --bg: #1a1b26; --panel: #16161e; --card: #24283b; --line: #2f3549;
+    --fg: #c0caf5; --text: #a9b1d6; --muted: #787c99; --code: #1f2335;
+    --accent: #7aa2f7; --good: #9ece6a; --bad: #f7768e; --warn: #e0af68; --real: #ff9e64; --on-real: #1a1b26;
+  }
+  :root[data-palette="mocha"] {
+    color-scheme: dark;
+    --bg: #11111b; --panel: #181825; --card: #1e1e2e; --line: #313244;
+    --fg: #cdd6f4; --text: #bac2de; --muted: #7f849c; --code: #181825;
+    --accent: #cba6f7; --good: #a6e3a1; --bad: #f38ba8; --warn: #f9e2af; --real: #fab387; --on-real: #11111b;
+  }
+  :root[data-palette="macchiato"] {
+    color-scheme: dark;
+    --bg: #181926; --panel: #1e2030; --card: #24273a; --line: #363a4f;
+    --fg: #cad3f5; --text: #b8c0e0; --muted: #8087a2; --code: #1e2030;
+    --accent: #8aadf4; --good: #a6da95; --bad: #ed8796; --warn: #eed49f; --real: #f5a97f; --on-real: #181926;
+  }
+  :root[data-palette="rose-pine"] {
+    color-scheme: dark;
+    --bg: #191724; --panel: #12101a; --card: #1f1d2e; --line: #26233a;
+    --fg: #e0def4; --text: #e0def4; --muted: #908caa; --code: #191724;
+    --accent: #c4a7e7; --good: #9ccfd8; --bad: #eb6f92; --warn: #ebbcba; --real: #f6c177; --on-real: #191724;
+  }
+  :root[data-palette="ayu-dark"] {
+    color-scheme: dark;
+    --bg: #0d1017; --panel: #0b0e14; --card: #131721; --line: #242936;
+    --fg: #e6e1cf; --text: #bfbdb6; --muted: #6c7380; --code: #0b0e14;
+    --accent: #59c2ff; --good: #aad94c; --bad: #f07178; --warn: #e6b450; --real: #ff8f40; --on-real: #0b0e14;
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text); font: 14.5px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif;
+    padding-block: 0 5rem; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  }
+  h1, h2, h3, strong { color: var(--fg); }
+  h1 { font-size: 1.2rem; margin: 0; letter-spacing: -.01em; }
+  h2 { font-size: 1.05rem; margin: 2rem 0 .8rem; display: flex; align-items: center; gap: .6rem; text-wrap: balance; }
+  h3 { font-size: .95rem; margin: 0 0 .4rem; }
+  a { color: var(--accent); }
+  .muted { color: var(--muted); font-size: .85rem; }
+  .small { font-size: .8rem; }
+  .mono, code, pre { font-family: ui-monospace, "Cascadia Code", "JetBrains Mono", Menlo, monospace; }
+  code { font-size: .82em; color: var(--fg); background: var(--code); padding: .08rem .35rem; border-radius: .3rem; }
+  ul { margin: .25rem 0 .5rem; padding-left: 1.15rem; }
+  li::marker { color: var(--muted); }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: .6rem; padding: .9rem 1rem; margin: 0 0 .75rem; }
+  .ok { color: var(--good); } .bad { color: var(--bad); } .warnc { color: var(--warn); }
+  .missing { color: var(--bad); font-size: .82rem; margin: .4rem 0 0; }
+
+  /* Chips carry state: readable size, a border and a fill by what they mean. */
+  .chip, .pill { --c: var(--text); display: inline-flex; align-items: center; gap: .35rem; font-size: .78rem; font-weight: 600; line-height: 1.45; padding: .12rem .6rem; border-radius: 999px; color: var(--c); background: color-mix(in srgb, var(--c) 16%, var(--card)); border: 1px solid color-mix(in srgb, var(--c) 45%, transparent); white-space: nowrap; text-decoration: none; }
+  .chip.good, .pill.ok { --c: var(--good); }
+  .chip.bad, .pill.bad { --c: var(--bad); }
+  .chip.warn, .pill.warnc { --c: var(--warn); }
+  .chip.real { --c: var(--real); }
+  .chip.accent { --c: var(--accent); }
+  a.chip:hover { background: color-mix(in srgb, var(--c) 26%, var(--card)); border-color: var(--c); }
+  .chip .k { font-weight: 500; opacity: .8; }
+  h2 .chip { font-size: .75rem; }
+  .chip.mono { font-family: ui-monospace, monospace; font-weight: 500; }
+  .dot { width: .5rem; height: .5rem; border-radius: 50%; background: currentColor; display: inline-block; flex: none; }
+
+  /* Buttons: secondary has a visible fill, primary and an armed real start are solid. */
+  button { font: inherit; font-size: .8rem; font-weight: 600; padding: .34rem .8rem; border-radius: .4rem; border: 1px solid color-mix(in srgb, var(--fg) 28%, transparent); background: color-mix(in srgb, var(--fg) 8%, var(--card)); color: var(--fg); cursor: pointer; transition: background .12s, border-color .12s, box-shadow .12s; }
+  button:hover:not(:disabled) { border-color: var(--accent); background: color-mix(in srgb, var(--fg) 14%, var(--card)); }
+  button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  button.primary { background: var(--accent); color: var(--on-real); border-color: var(--accent); box-shadow: 0 1px 0 rgb(0 0 0 / .25); }
+  button.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 82%, #fff); border-color: color-mix(in srgb, var(--accent) 82%, #fff); }
+  button.real { background: color-mix(in srgb, var(--real) 12%, var(--card)); color: var(--real); border: 1.5px solid var(--real); }
+  button.real:hover:not(:disabled) { background: color-mix(in srgb, var(--real) 22%, var(--card)); border-color: var(--real); }
+  button.real.armed, button.real.go { background: var(--real); color: var(--on-real); box-shadow: 0 1px 0 rgb(0 0 0 / .25); }
+  button.real.armed:hover:not(:disabled), button.real.go:hover:not(:disabled) { background: color-mix(in srgb, var(--real) 82%, #fff); }
+  button:disabled, button.real:disabled { cursor: not-allowed; background: transparent; color: var(--muted); border: 1px dashed color-mix(in srgb, var(--muted) 70%, transparent); box-shadow: none; }
+  @keyframes nudge { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--real) 70%, transparent); } 100% { box-shadow: 0 0 0 .7rem transparent; } }
+  .nudge .track { animation: nudge .7s ease-out 2; }
+  input[type="text"] { font: .82rem ui-monospace, monospace; padding: .28rem .45rem; border-radius: .35rem; border: 1px solid var(--line); background: var(--code); color: var(--fg); }
+  .actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin: .6rem 0 0; }
+  .actions.real-row { border-left: 2px solid var(--real); padding-left: .65rem; }
+
+  .line { display: flex; gap: .5rem; align-items: flex-start; margin: .4rem 0 0; }
+  .line code { flex: 1; min-width: 0; padding: .4rem .55rem; overflow-wrap: anywhere; background: var(--code); border: 1px solid var(--line); }
+  .line .tag { font: 600 .68rem ui-monospace, monospace; color: var(--muted); width: 2.6rem; padding-top: .5rem; flex: none; text-transform: uppercase; }
+  .result { margin: .45rem 0 0; padding: .4rem .65rem; border-radius: .35rem; font-size: .84rem; border-left: 3px solid var(--good); background: color-mix(in srgb, var(--good) 8%, var(--card)); }
+  .result.refused { border-left-color: var(--bad); background: color-mix(in srgb, var(--bad) 8%, var(--card)); }
+  .bar, .progress { height: .4rem; background: var(--line); border-radius: 999px; overflow: hidden; }
+  .bar > span, .progress > span { display: block; height: 100%; background: var(--good); border-radius: 999px; }
+  .bar { flex: 1 1 10rem; min-width: 6rem; }
+  .notice { border-left: 3px solid var(--warn); }
+  .real-zone { border: 1px solid color-mix(in srgb, var(--real) 40%, transparent); background: color-mix(in srgb, var(--real) 6%, var(--card)); border-radius: .6rem; padding: .85rem 1rem; margin: 0 0 .75rem; }
+  .real-zone > .label, .eyebrow { font-size: .68rem; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .08em; }
+  .real-zone > .label, .eyebrow.real { color: var(--real); }
+  .verdict-Pass { color: var(--good); } .verdict-Fail { color: var(--bad); }
+  details > summary { cursor: pointer; color: var(--fg); }
+  details.case { background: var(--card); border: 1px solid var(--line); border-radius: .6rem; padding: .55rem 1rem; margin: 0 0 .5rem; }
+  details.case.look { border-left: 3px solid var(--bad); }
+  pre.log { max-height: 14rem; overflow: auto; margin: .5rem 0 0; padding: .6rem; background: var(--code); border: 1px solid var(--line); border-radius: .4rem; font-size: .76rem; line-height: 1.45; white-space: pre-wrap; color: var(--text); }
+  .settings { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .3rem .65rem; font-size: .8rem; align-items: baseline; }
+  .settings code { font-size: .74rem; }
+  .settings .val { color: var(--muted); overflow-wrap: anywhere; }
+  .review-strip { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+  ol.steps { padding-left: 1.3rem; }
+  ol.steps > li { margin: .3rem 0; }
+
+  /* Variant A: one column, sticky status strip. */
+  .va main { max-width: 64rem; margin: 0 auto; padding-block: 0 2rem; }
+  .va .strip { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 5; background: var(--bg); border-bottom: 1px solid var(--line); padding: .6rem 0; display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; align-items: center; }
+
+  /* Variant B: control panel on the left, the work on the right. */
+  .vb { display: grid; grid-template-columns: 23rem minmax(0, 1fr); gap: 2rem; max-width: 88rem; margin: 0 auto; }
+  .vb .side { position: sticky; top: env(safe-area-inset-top, 0px); align-self: start; height: 100vh; overflow: auto; padding: 1.1rem 1.1rem 6rem; margin-left: calc(-1 * max(16px, env(safe-area-inset-left, 0px))); background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; gap: 1.1rem; }
+  .vb .brand { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
+  .vb .gate-panel { display: grid; gap: .45rem; }
+  .vb .gate-top { display: flex; align-items: baseline; justify-content: space-between; gap: .5rem; flex-wrap: wrap; }
+  .vb .big { font-size: 2rem; font-weight: 700; color: var(--fg); font-variant-numeric: tabular-nums; letter-spacing: -.02em; line-height: 1; }
+  .vb .big .of { font-size: 1rem; font-weight: 500; color: var(--muted); }
+  .vb .zone { display: grid; gap: .55rem; }
+  .vb .zone.real-zone { margin: 0; }
+  .vb .queue { border-top: 1px solid color-mix(in srgb, var(--real) 30%, transparent); padding-top: .7rem; margin-top: .2rem; }
+  .vb .queue h3 { font-size: .9rem; }
+  .vb .queue p { margin: .2rem 0; }
+  .vb .switch { display: flex; align-items: center; gap: .55rem; cursor: pointer; font-weight: 600; color: var(--fg); font-size: .85rem; }
+  .vb .switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+  .vb .switch .track { width: 2.1rem; height: 1.15rem; border-radius: 999px; background: var(--line); position: relative; transition: background .15s; flex: none; }
+  .vb .switch .track::after { content: ""; position: absolute; top: .15rem; left: .15rem; width: .85rem; height: .85rem; border-radius: 50%; background: var(--fg); transition: transform .15s; }
+  .vb .switch input:checked + .track { background: var(--real); }
+  .vb .switch input:checked + .track::after { transform: translateX(.95rem); background: var(--on-real); }
+  .vb .switch input:focus-visible + .track { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .vb .feed { display: grid; gap: .4rem; font-size: .8rem; }
+  .vb .feed > div { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .1rem .5rem; padding: .45rem .55rem; border-radius: .4rem; background: var(--card); border: 1px solid var(--line); color: var(--text); overflow-wrap: anywhere; }
+  .vb .feed > div .dot { margin-top: .4rem; color: var(--good); }
+  .vb .feed > div.refused .dot { color: var(--bad); }
+  .vb .feed > div.latest { border-color: color-mix(in srgb, var(--accent) 60%, transparent); }
+  .vb .feed .when { grid-column: 2; color: var(--muted); font-size: .72rem; }
+  .vb main { padding-block: 1.1rem 2rem; min-width: 0; }
+  .vb main > h2:first-child { margin-top: .2rem; }
+  .vb .batch-head { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; margin: 0 0 .5rem; }
+  .vb .idx { display: inline-grid; place-items: center; width: 1.45rem; height: 1.45rem; border-radius: .35rem; background: var(--code); color: var(--muted); font-size: .75rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .vb .run-head { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; justify-content: space-between; }
+  .vb .progress { margin: .55rem 0 .3rem; }
+  @media (max-width: 920px) {
+    .vb { grid-template-columns: 1fr; gap: 0; }
+    .vb .side { position: static; height: auto; margin: 0 calc(-1 * max(16px, env(safe-area-inset-right, 0px))) 0 calc(-1 * max(16px, env(safe-area-inset-left, 0px))); border-right: 0; border-bottom: 1px solid var(--line); padding-bottom: 1.1rem; }
+  }
+
+  /* Variant C: header with tabs and a toast. */
+  .vc header { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 5; background: var(--bg); border-bottom: 1px solid var(--line); }
+  .vc header .top { max-width: 64rem; margin: 0 auto; padding: .6rem 0 .3rem; display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; align-items: center; }
+  .vc nav { max-width: 64rem; margin: 0 auto; display: flex; gap: .25rem; overflow-x: auto; }
+  .vc nav button { border: none; border-bottom: 2px solid transparent; border-radius: 0; background: none; font-size: .88rem; padding: .45rem .8rem; color: var(--muted); }
+  .vc nav button.on { border-bottom-color: var(--accent); color: var(--fg); }
+  .vc main { max-width: 64rem; margin: 0 auto; padding-block: 1rem; }
+  .toast { position: fixed; right: calc(1rem + env(safe-area-inset-right, 0px)); bottom: calc(4.5rem + env(safe-area-inset-bottom, 0px)); z-index: 20; max-width: min(30rem, calc(100vw - 2rem)); background: var(--card); border: 1px solid var(--line); border-left: 4px solid var(--good); border-radius: .6rem; padding: .6rem .8rem; box-shadow: 0 8px 28px rgb(0 0 0 / .3); font-size: .85rem; }
+  .toast.refused { border-left-color: var(--bad); }
+  dialog { border: 1px solid var(--line); border-radius: .7rem; background: var(--card); color: var(--text); max-width: min(34rem, calc(100vw - 2rem)); }
+  dialog::backdrop { background: rgb(0 0 0 / .5); }
+
+  /* The prototype's own bar. */
+  #proto { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(.75rem + env(safe-area-inset-bottom, 0px)); z-index: 30; max-width: calc(100vw - 2rem); display: flex; flex-wrap: wrap; gap: .4rem .9rem; align-items: center; background: var(--panel); color: var(--muted); border: 1px solid var(--line); padding: .45rem .8rem; border-radius: .7rem; box-shadow: 0 8px 28px rgb(0 0 0 / .35); font-size: .78rem; }
+  #proto strong { color: var(--accent); }
+  #proto select, #proto button { font: inherit; font-size: .78rem; font-weight: 500; background: var(--card); color: var(--fg); border: 1px solid var(--line); border-radius: .35rem; padding: .15rem .3rem; }
+  #proto-json { position: fixed; inset: 3rem 3rem 5rem; z-index: 40; overflow: auto; background: var(--panel); color: var(--text); border: 1px solid var(--line); padding: 1rem; border-radius: .6rem; font-size: .74rem; white-space: pre; }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; scroll-behavior: auto !important; } }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<pre id="proto-json" hidden></pre>
+<div id="proto"></div>
+<script>
+'use strict';
+
+// ---------------------------------------------------------------- fixtures
+
+const TODAY = '20261130';
+const SETTINGS = {
+  ok: { UAT_SOURCE: 'D:\\uat\\scratch-app', UAT_TARGET: 'D:\\uat\\runs', UAT_MAX_FIVE_HOUR: '80', UAT_MAX_WEEKLY: '60', UAT_GH_TOKEN: true },
+  'no-source': { UAT_SOURCE: null, UAT_TARGET: 'D:\\uat\\runs', UAT_MAX_FIVE_HOUR: '80', UAT_MAX_WEEKLY: '60', UAT_GH_TOKEN: true },
+  'no-thresholds': { UAT_SOURCE: 'D:\\uat\\scratch-app', UAT_TARGET: 'D:\\uat\\runs', UAT_MAX_FIVE_HOUR: '80', UAT_MAX_WEEKLY: null, UAT_GH_TOKEN: false },
+};
+
+function batchesFixture() {
+  return [
+    { cases: ['aw-intake-bug', 'aw-intake-feature'], runsToo: [], due: [{ case: 'aw-intake-bug', reason: 'new' }, { case: 'aw-intake-feature', reason: 'changed' }], needsToken: false, tracking: [], passedOver: null },
+    { cases: ['aw-build-slice-1', 'aw-build-slice-2', 'aw-build-slice-3'], runsToo: ['aw-build-slice-1'], due: [{ case: 'aw-build-slice-2', reason: 'not-passed', lastRun: { date: '2026-11-28', issue: 260 } }, { case: 'aw-build-slice-3', reason: 'upstream-due' }], needsToken: true, tracking: [260], passedOver: null },
+    { cases: ['aw-review-clean'], runsToo: [], due: [{ case: 'aw-review-clean', reason: 'before-release' }], needsToken: true, tracking: [], passedOver: null },
+  ];
+}
+const ASSISTED = [{ cases: ['aw-implement-hitl'], runsToo: [], due: [{ case: 'aw-implement-hitl', reason: 'changed', assisted: 'a person answers its HITL question' }], tracking: [], passedOver: { reason: 'assisted', why: 'it only runs with a person, through /uat' } }];
+
+function fixture(name, settingsName) {
+  const settings = SETTINGS[settingsName];
+  const base = {
+    commit: '6a7732f', release: { name: 'v0.14.0' }, cases: 62, passedCount: 55, gate: 'closed', dueCount: 7,
+    settings, queue: null, runs: [], batches: batchesFixture(), assisted: ASSISTED,
+    review: { runs: [], cases: [] }, closing: null,
+  };
+  if (name === 'empty') return base;
+  if (name === 'underway') {
+    return { ...base,
+      queue: { pid: 4812, startedAt: '2026-11-30T02:00:04', stopRequested: false },
+      runs: [{
+        run: `${TODAY}-aw-intake-bug`, folder: `D:\\uat\\runs\\${TODAY}-aw-intake-bug`, ref: 'main', by: 'queue', createdAt: '2026-11-30 02:00', alive: true, cases: 2,
+        verdicts: [{ case: 'aw-intake-bug', verdict: 'Pass', assertions: { passed: 9, failed: 0 }, line: 'Intake turned the bug into a ready-for-agent issue with a repro.' }],
+        current: { case: 'aw-intake-feature', started: true }, left: [],
+        waiting: { until: '2026-11-30T04:12:00', what: 'before aw-intake-feature' },
+      }],
+      batches: batchesFixture().slice(1),
+    };
+  }
+  if (name === 'unreviewed') {
+    return { ...base,
+      review: {
+        main: 'f6d0175a91c2',
+        runs: [
+          { run: `${TODAY}-aw-intake-bug`, cases: 2, by: 'queue', folder: `D:\\uat\\runs\\${TODAY}-aw-intake-bug` },
+          { run: `${TODAY}-aw-build-slice-1`, cases: 3, by: 'queue', folder: `D:\\uat\\runs\\${TODAY}-aw-build-slice-1` },
+        ],
+        cases: [
+          { run: `${TODAY}-aw-build-slice-1`, case: 'aw-build-slice-2', verdict: 'Fail', title: 'Build the second slice', look: ['not-passed'], line: 'The build stopped at the contract check and never opened the PR.', assertions: [{ ok: true, name: 'branch exists' }, { ok: false, name: 'pr opened', detail: 'no PR on the branch' }], findings: { skill: ['build skips the contract re-read after a rebase'], environment: [] } },
+          { run: `${TODAY}-aw-intake-bug`, case: 'aw-intake-feature', verdict: 'Pass', title: 'Intake a feature request', look: ['drift'], drift: 2, line: 'Intake wrote the feature issue, after two questions the case did not hold.', assertions: [{ ok: true, name: 'issue labelled' }], findings: { skill: [], environment: [] } },
+          { run: `${TODAY}-aw-intake-bug`, case: 'aw-intake-bug', verdict: 'Pass', title: 'Intake a bug report', look: [], line: 'Intake turned the bug into a ready-for-agent issue with a repro.', assertions: [{ ok: true, name: 'issue labelled' }], findings: { skill: [], environment: [] } },
+          { run: `${TODAY}-aw-build-slice-1`, case: 'aw-build-slice-1', verdict: 'Pass', title: 'Build the first slice', look: [], line: 'The slice built, tested and opened its PR.', assertions: [{ ok: true, name: 'pr opened' }], findings: { skill: [], environment: [] } },
+          { run: `${TODAY}-aw-build-slice-1`, case: 'aw-build-slice-3', verdict: 'Pass', title: 'Build the third slice', look: [], line: 'The slice built on the second one\'s restore point.', assertions: [{ ok: true, name: 'pr opened' }], findings: { skill: [], environment: [] } },
+        ],
+      },
+      closing: {
+        current: 'issue',
+        commands: [
+          { cwd: 'D:\\uat\\runs\\worktree', line: 'gh issue create --title "UAT batch 1" --body-file -' },
+          { cwd: 'D:\\uat\\runs\\worktree', line: 'gh issue create --title "UAT batch 2" --body-file -' },
+        ],
+      },
+    };
+  }
+  if (name === 'passedover') {
+    const batches = batchesFixture();
+    batches[1].passedOver = { reason: 'failed', why: 'its last run, 20261128-aw-build-slice-1, did not pass: retry it with Retry this batch', canRetry: true };
+    return { ...base, batches };
+  }
+  throw new Error(name);
+}
+
+// ---------------------------------------------------------------- helpers
+
+function el(tag, attributes = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [name, value] of Object.entries(attributes)) {
+    if (name.startsWith('on')) node.addEventListener(name.slice(2), value);
+    else if (value !== false && value !== null && value !== undefined) node.setAttribute(name, value === true ? '' : value);
+  }
+  for (const child of children.flat(Infinity)) if (child !== null && child !== undefined && child !== false) node.append(child);
+  return node;
+}
+const plural = (count, noun, many = `${noun}s`) => `${count} ${count === 1 ? noun : many}`;
+const issues = (numbers) => numbers.map((n) => `#${n}`).join(', ');
+const time = (iso) => new Date(iso).toLocaleString();
+const chip = (kind, ...text) => el('span', { class: `chip ${kind}` }, ...text);
+const REASONS = { new: 'new: no run in the ledger', changed: 'changed since its last run', 'not-passed': 'its last run did not pass', 'upstream-due': 'a case it starts from is due', 'before-release': 'its pass predates the latest release' };
+const LOOK = { 'not-passed': () => 'It did not pass.', drift: (e) => `Its run added ${plural(e.drift, 'question')} the case did not hold.` };
+
+function copyButton(text) {
+  const b = el('button', { type: 'button' }, 'Copy');
+  b.addEventListener('click', async () => { try { await navigator.clipboard.writeText(text); b.textContent = 'Copied'; } catch { b.textContent = 'Select it and copy'; } setTimeout(() => { b.textContent = 'Copy'; }, 1500); });
+  return b;
+}
+
+// ---------------------------------------------------------------- prototype state
+
+const params = new URLSearchParams(location.search);
+const proto = {
+  variant: params.get('variant') ?? 'b',
+  state: params.get('state') ?? 'empty',
+  settings: params.get('settings') ?? 'ok',
+  palette: params.get('palette') ?? 'poimandres',
+  tab: 'now',
+};
+let S = fixture(proto.state, proto.settings);
+const results = new Map(); // variant A: the result of each action, by its key
+const feed = []; // variant B: every result, latest first
+let toast = null; // variant C
+let armed = false; // variant B
+let nudgeArm = false; // variant B: the switch pulses once after a start pressed unarmed
+let pendingConfirm = null; // variant A: the key of the action waiting for its confirmation
+const refs = new Map();
+const reviewOpen = { value: false };
+
+function setProto(key, value) {
+  proto[key] = value;
+  params.set(key, value);
+  history.replaceState(null, '', `?${params}`);
+  if (key === 'palette') return paint();
+  if (key !== 'variant') S = fixture(proto.state, proto.settings);
+  results.clear(); feed.length = 0; toast = null; armed = false; pendingConfirm = null; reviewOpen.value = false;
+  paint();
+}
+
+// ---------------------------------------------------------------- settings and lines
+
+const THRESHOLD_VARS = ['UAT_MAX_FIVE_HOUR', 'UAT_MAX_WEEKLY'];
+// What a real run needs that the board lacks, by the board's own check.
+function missingSettings() {
+  return ['UAT_TARGET', 'UAT_SOURCE', ...THRESHOLD_VARS].filter((name) => !S.settings[name]);
+}
+// Why a real start cannot happen now, or null.
+function startBlocked() {
+  const missing = missingSettings();
+  if (missing.length > 0) return `Needs ${missing.join(', ')}.`;
+  if (S.queue) return 'The UAT queue is under way in UAT_TARGET: start this once it ends.';
+  if (S.runs.length > 0) return `${S.runs[0].run} is under way in UAT_TARGET: start this once it ends.`;
+  return null;
+}
+const runFolderOf = (batch) => (S.settings.UAT_TARGET ? `${S.settings.UAT_TARGET}\\${TODAY}-${batch.cases[0]}` : `<UAT_TARGET>\\${TODAY}-${batch.cases[0]}`);
+const sourceOf = () => S.settings.UAT_SOURCE ?? '<UAT_SOURCE>';
+const q = (path) => (path.includes(' ') || path.includes('\\') ? `"${path}"` : path);
+const autoLine = (batch) => `node .claude/skills/uat/scripts/run.mjs auto --run ${q(runFolderOf(batch))} --source ${q(sourceOf())} --cases ${batch.cases.join(',')}`;
+const uatLine = (batch) => `/uat ${q(sourceOf())} --cases ${batch.cases.join(',')}`;
+
+function settingsList() {
+  const row = (name, value, note, optional = false) => [
+    el('span', { style: 'display:flex;align-items:center;gap:.4rem' }, el('span', { class: `dot ${value ? 'ok' : optional ? 'warnc' : 'bad'}` }), el('code', {}, name)),
+    el('span', { class: value ? 'val' : optional ? 'warnc' : 'missing', style: 'margin:0' }, value ? note(value) : optional ? 'not set: a batch that reaches GitHub fails its gh steps' : 'not set'),
+  ];
+  return el('div', { class: 'settings' },
+    row('UAT_SOURCE', S.settings.UAT_SOURCE, (v) => v),
+    row('UAT_TARGET', S.settings.UAT_TARGET, (v) => v),
+    row('UAT_MAX_FIVE_HOUR', S.settings.UAT_MAX_FIVE_HOUR, (v) => `stops at ${v}% of the five-hour window`),
+    row('UAT_MAX_WEEKLY', S.settings.UAT_MAX_WEEKLY, (v) => `stops at ${v}% of the week`),
+    row('UAT_GH_TOKEN', S.settings.UAT_GH_TOKEN, () => 'set', true),
+  );
+}
+
+// ---------------------------------------------------------------- simulated actions
+
+function simulate(kind, batch, input) {
+  if (kind === 'start') {
+    const ref = (input?.value ?? 'main').trim() || 'main';
+    if (ref !== 'main') return { refused: true, text: `Refused: origin has no branch or tag ${ref}, so no run started.` };
+    const folder = runFolderOf(batch);
+    S.runs = [{ run: folder.split('\\').pop(), folder, ref, by: 'board', createdAt: '2026-11-30 09:41', alive: true, cases: batch.cases.length, verdicts: [], current: { case: batch.cases[0], started: false }, left: batch.cases.slice(1) }];
+    S.batches = S.batches.filter((b) => b !== batch);
+    return { text: `Started ${folder.split('\\').pop()} at ${ref}, unattended. Its log is ${folder}\\log.txt.` };
+  }
+  if (kind === 'queue') { S.queue = { pid: 9120, startedAt: '2026-11-30T09:41:00', stopRequested: false }; return { text: 'The UAT queue started, process 9120. Its own output goes to D:\\uat\\runs\\queue.log.' }; }
+  if (kind === 'stop') { S.queue = { ...S.queue, stopRequested: true }; return { text: 'Stop requested: the case under way finishes, and the queue starts no other.' }; }
+  if (kind === 'retry') { batch.passedOver = null; return { text: `Retried 20261128-aw-build-slice-1: the next UAT queue runs --cases ${batch.cases.join(',')} again.` }; }
+  if (kind === 'close') { S.closing = { ...S.closing, current: 'report', commands: [{ cwd: 'D:\\uat\\runs\\worktree', line: `node .claude/skills/uat/scripts/run.mjs report --run "D:\\uat\\runs\\${TODAY}-aw-intake-bug" --issue 274` }] }; return { text: 'Ran 2 commands: opened #274 and #275.' }; }
+  return { text: 'Done.' };
+}
+
+// Shows a result where the variant shows results.
+function report(key, result) {
+  if (proto.variant === 'a') results.set(key, result);
+  if (proto.variant === 'b') feed.unshift({ ...result, at: new Date().toLocaleTimeString() });
+  if (proto.variant === 'c') { toast = result; clearTimeout(report.timer); if (!result.refused) report.timer = setTimeout(() => { toast = null; paint(); }, 8000); }
+  paint();
+}
+const inlineResult = (key) => (proto.variant === 'a' && results.has(key) ? el('div', { class: `result${results.get(key).refused ? ' refused' : ''}`, role: 'status' }, results.get(key).text) : null);
+
+// A button for an action that starts nothing real.
+function plainAction(key, label, run) {
+  return [el('button', { type: 'button', class: 'primary', onclick: () => report(key, run()) }, label)];
+}
+
+// What a real start does, said before it is confirmed.
+function realSummary(kind, batch) {
+  const t = `stops at ${S.settings.UAT_MAX_FIVE_HOUR ?? '?'}% of the five-hour window and ${S.settings.UAT_MAX_WEEKLY ?? '?'}% of the week`;
+  if (kind === 'queue') return `Runs ${plural(S.batches.filter((b) => !b.passedOver).length, 'due batch', 'due batches')} unattended, one after another, from the queue's worktree at origin/main, with the plan's quota: ${t}.`;
+  return `Runs --cases ${batch.cases.join(',')} unattended in ${runFolderOf(batch)}, from ${sourceOf()}, with the plan's quota: ${t}.`;
+}
+
+// A button that starts a real run: set apart, blocked with the reason when it
+// cannot start, and confirmed the variant's way.
+function realAction(key, label, kind, batch, input) {
+  const blocked = startBlocked();
+  const go = () => { armed = false; pendingConfirm = null; report(key, simulate(kind, batch, input)); };
+  if (blocked) return [el('button', { type: 'button', class: 'real', disabled: true }, label), el('span', { class: 'missing', style: 'margin:0' }, blocked)];
+  if (proto.variant === 'a') {
+    if (pendingConfirm === key) {
+      return [el('div', { class: 'result', style: 'border-left-color: var(--real); width: 100%' }, el('strong', {}, 'This starts a real run. '), realSummary(kind, batch)),
+        el('button', { type: 'button', class: 'real armed', onclick: go }, `Yes, ${label.toLowerCase()}`),
+        el('button', { type: 'button', onclick: () => { pendingConfirm = null; paint(); } }, 'Cancel')];
+    }
+    return [el('button', { type: 'button', class: 'real go', onclick: () => { pendingConfirm = key; paint(); } }, `${label}…`)];
+  }
+  if (proto.variant === 'b') {
+    if (armed) return [el('button', { type: 'button', class: 'real armed', onclick: go }, label), el('span', { class: 'chip real' }, 'armed for one start')];
+    // Unarmed, it still reads as a button: pressing it says what is missing and points at the switch.
+    const nudge = () => { nudgeArm = true; report(key, { refused: true, text: `Not started: ${label.toLowerCase()} spends the plan's quota, so arm real runs in the panel first, then press it again.` }); };
+    return [el('button', { type: 'button', class: 'real', onclick: nudge }, label), el('span', { class: 'muted small' }, 'Arm real runs in the panel first.')];
+  }
+  return [el('button', { type: 'button', class: 'real go', onclick: () => confirmDialog(label, realSummary(kind, batch), go) }, `${label}…`)];
+}
+
+function confirmDialog(label, summary, go) {
+  const d = el('dialog', {},
+    el('h3', {}, 'Start a real run?'),
+    el('p', {}, summary),
+    settingsList(),
+    el('div', { class: 'actions', style: 'justify-content: flex-end; margin-top: 1rem' },
+      el('button', { type: 'button', onclick: () => d.close() }, 'Cancel'),
+      el('button', { type: 'button', class: 'real armed', onclick: () => { d.close(); go(); } }, label)),
+  );
+  d.addEventListener('close', () => d.remove());
+  document.body.append(d);
+  d.showModal();
+}
+
+// ---------------------------------------------------------------- shared blocks
+
+function gateBlock() {
+  const percent = Math.round((S.passedCount / S.cases) * 100);
+  return [
+    el('span', {}, el('strong', {}, `${S.passedCount} of ${S.cases}`), ` passed since ${S.release.name}`),
+    el('div', { class: 'bar' }, el('span', { style: `width:${percent}%` })),
+    S.gate === 'clear' ? chip('good', 'Release gate clear') : chip('bad', `Release gate closed · ${S.dueCount} due`),
+  ];
+}
+
+function reviewCounts() {
+  const look = S.review.cases.filter((c) => c.look.length > 0).length;
+  return { runs: S.review.runs.length, look, clean: S.review.cases.length - look };
+}
+
+// "N cases need a look, M clean passes", one click from the full review.
+function reviewNotice(open) {
+  const { runs, look, clean } = reviewCounts();
+  if (runs === 0) return el('span', { class: 'muted' }, 'Nothing to review: every finished run is on origin/main.');
+  return el('span', { class: 'review-strip' },
+    chip(look > 0 ? 'bad' : 'good', `${plural(look, 'case needs', 'cases need')} a look`),
+    chip('good', plural(clean, 'clean pass', 'clean passes')),
+    el('button', { type: 'button', onclick: open }, 'Open the review →'));
+}
+
+function queueBlock() {
+  if (S.queue) {
+    return el('div', {},
+      el('h3', { style: 'display:flex;align-items:center;gap:.45rem' }, el('span', { class: 'dot ok' }), 'The UAT queue is under way'),
+      el('p', { class: 'muted' }, `Since ${time(S.queue.startedAt)}, process ${S.queue.pid}.`),
+      S.queue.stopRequested ? el('p', {}, 'A stop request waits for it: the case under way finishes, and the queue starts no other.')
+        : el('div', { class: 'actions' }, plainAction('stop', 'Stop after the current case', () => simulate('stop'))),
+      inlineResult('stop'), inlineResult('queue'),
+      el('details', {}, el('summary', { class: 'small' }, "The queue's own log"), el('pre', { class: 'log' }, '02:00:04 queue: 2 batches due\n02:00:05 start 20261130-aw-intake-bug\n...')));
+  }
+  const ready = S.batches.filter((b) => !b.passedOver).length;
+  return el('div', {},
+    el('h3', {}, 'The UAT queue'),
+    el('p', { class: 'muted' }, `Runs the ${plural(ready, 'due batch', 'due batches')} it does not pass over, in run order, from its own worktree at origin/main.`),
+    el('div', { class: 'actions' }, realAction('queue', 'Start the UAT queue', 'queue')),
+    inlineResult('queue'));
+}
+
+function runUnderWay(run) {
+  const done = run.verdicts.length;
+  return el('div', { class: 'card' },
+    el('div', { class: 'run-head' },
+      el('h3', { style: 'margin:0' }, el('code', {}, run.run)),
+      el('span', { style: 'display:flex;gap:.4rem' }, run.waiting ? chip('warn', 'waiting for the window') : null, chip(run.alive ? 'good' : 'bad', el('span', { class: 'dot' }), run.alive ? 'running' : 'no process')),
+    ),
+    el('div', { class: 'progress' }, el('span', { style: `width:${Math.round((done / run.cases) * 100)}%` })),
+    el('p', { class: 'muted', style: 'margin:0 0 .4rem' }, `${done} of ${run.cases} cases done · started ${run.createdAt} by the ${run.by} · ${run.folder}`),
+    el('ul', {},
+      run.waiting ? el('li', { class: 'warnc' }, `Waiting for the five-hour window to reset, until ${time(run.waiting.until)}, ${run.waiting.what}.`) : null,
+      el('li', {}, 'On ', el('code', {}, run.current.case), run.current.started ? ': its step is under way.' : ': not started yet.'),
+      done === 0 ? null : el('li', {}, 'Verdicts so far: ', run.verdicts.map((v) => [el('code', {}, v.case), ' ', el('strong', { class: `verdict-${v.verdict}` }, v.verdict)])),
+    ),
+    el('details', {}, el('summary', { class: 'small' }, 'Log'), el('pre', { class: 'log' }, '[02:00:05] init\n[02:03:40] aw-intake-bug: Pass\n[02:03:41] aw-intake-feature: step 1 …')));
+}
+
+function batchCard(batch, index) {
+  const key = `start:${batch.cases.join(',')}`;
+  const input = el('input', { type: 'text', size: '14', value: refs.get(key) ?? 'main', 'aria-label': 'Ref', oninput: (e) => refs.set(key, e.target.value) });
+  const po = batch.passedOver;
+  const token = batch.needsToken
+    ? (S.settings.UAT_GH_TOKEN ? chip('good', el('span', { class: 'dot' }), 'UAT_GH_TOKEN', el('span', { class: 'k' }, 'needed · set')) : chip('bad', el('span', { class: 'dot' }), 'UAT_GH_TOKEN', el('span', { class: 'k' }, 'needed · not set')))
+    : null;
+  const tracked = batch.tracking.map((n) => el('a', { class: 'chip accent', href: `https://github.com/samfaina/ai-workflow/issues/${n}`, target: '_blank', rel: 'noopener', title: 'Open the tracking issue' }, el('span', { class: 'k' }, 'tracked in'), `#${n} ↗`));
+  return el('div', { class: `card${po ? ' notice' : ''}` },
+    el('div', { class: 'batch-head', style: 'display:flex;flex-wrap:wrap;align-items:center;gap:.45rem;margin:0 0 .5rem' },
+      el('span', { class: 'idx' }, String(index + 1)), el('h3', { style: 'margin:0' }, el('code', {}, batch.cases[0])),
+      chip('', plural(batch.cases.length, 'case')), token, tracked,
+      po ? chip('warn', el('span', { class: 'dot' }), 'the queue passes it over') : null),
+    po ? el('div', {}, el('p', { class: 'warnc', style: 'margin:.2rem 0' }, `The UAT queue passes it over: ${po.why}.`),
+      po.canRetry ? el('div', { class: 'actions', style: 'margin-top:.3rem' }, plainAction(`retry:${key}`, 'Retry this batch', () => simulate('retry', batch))) : null,
+      inlineResult(`retry:${key}`)) : null,
+    el('ul', {},
+      batch.due.map((d) => el('li', {}, el('code', {}, d.case), ` ${REASONS[d.reason]}${d.lastRun ? `, last run ${d.lastRun.date}, ${issues([d.lastRun.issue])}` : ''}`)),
+      batch.runsToo.length ? el('li', { class: 'muted' }, `Runs ${batch.runsToo.join(', ')} too, for its restore point.`) : null,
+    ),
+    el('div', { class: 'actions real-row' }, el('label', { class: 'small' }, 'Run it unattended at ', input), realAction(key, 'Start this batch', 'start', batch, input)),
+    inlineResult(key),
+    el('div', { class: 'line' }, el('span', { class: 'tag' }, 'auto'), el('code', {}, autoLine(batch)), copyButton(autoLine(batch))),
+    el('div', { class: 'line' }, el('span', { class: 'tag' }, '/uat'), el('code', {}, uatLine(batch)), copyButton(uatLine(batch))),
+    !S.settings.UAT_TARGET || !S.settings.UAT_SOURCE ? el('p', { class: 'missing' }, `The lines keep ${missingSettings().filter((m) => m === 'UAT_TARGET' || m === 'UAT_SOURCE').map((m) => `<${m}>`).join(' and ')} until the board has it.`) : null,
+  );
+}
+
+function assistedCard(group) {
+  return el('div', { class: 'card' },
+    el('div', { style: 'display:flex;flex-wrap:wrap;align-items:center;gap:.45rem;margin:0 0 .3rem' }, el('h3', { style: 'margin:0' }, el('code', {}, group.cases[0])), chip('accent', 'assisted')),
+    el('p', { class: 'muted', style: 'margin:0' }, `Runs only with a person: ${group.due[0].assisted}. The queue passes it over.`),
+    el('div', { class: 'line' }, el('span', { class: 'tag' }, '/uat'), el('code', {}, uatLine(group)), copyButton(uatLine(group))));
+}
+
+function reviewCase(entry) {
+  return el('details', { class: entry.look.length ? 'case look' : 'case' },
+    el('summary', {}, el('strong', { class: `verdict-${entry.verdict}` }, entry.verdict), ` · ${entry.title} · `, el('code', {}, entry.run)),
+    entry.look.length ? el('ul', {}, entry.look.map((r) => el('li', { class: 'warnc' }, LOOK[r](entry)))) : null,
+    el('p', {}, 'Case ', el('code', {}, entry.case), '. ', entry.line),
+    el('ul', {}, entry.assertions.map((a) => el('li', {}, el('span', { class: a.ok ? 'ok' : 'bad' }, a.ok ? 'pass' : 'fail'), `: ${a.name}${a.detail ? `: ${a.detail}` : ''}`))),
+    entry.findings.skill.length ? el('p', {}, el('strong', {}, 'Skill defect: '), entry.findings.skill.join('; ')) : null);
+}
+
+const STEPS = [['issue', 'Open or link each batch\'s "UAT batch N" issue'], ['report', 'Run report --issue for each run'], ['commit', 'Commit the ledger and the drift'], ['push', 'Push the queue\'s branch'], ['pr', 'Open the pull request'], ['clean', 'Clean each reviewed run']];
+
+function closingBlock() {
+  if (!S.closing) return null;
+  const at = STEPS.findIndex(([s]) => s === S.closing.current);
+  return el('div', {},
+    el('h3', { style: 'margin-top:1.2rem' }, 'Close the review'),
+    el('p', { class: 'muted' }, 'Each step shows the commands it runs, which run only when you press its button.'),
+    el('ol', { class: 'steps' }, STEPS.map(([step, title], i) => el('li', {},
+      i < at ? [el('span', { class: 'ok' }, '✓ '), title] : i > at ? el('span', { class: 'muted' }, title) : [el('strong', {}, title),
+        el('div', { class: 'card', style: 'margin-top:.4rem' }, S.closing.commands.map((c) => [el('p', { class: 'muted', style: 'margin:0' }, `In ${c.cwd}:`), el('pre', { class: 'log' }, c.line)]),
+          el('div', { class: 'actions' }, plainAction('close', `Run ${plural(S.closing.commands.length, 'command')}`, () => simulate('close'))),
+          inlineResult('close'))]))));
+}
+
+function reviewFull() {
+  const { runs, look, clean } = reviewCounts();
+  if (runs === 0) return [el('p', { class: 'muted' }, 'No unreviewed run in UAT_TARGET: every finished run\'s ledger change is on origin/main.')];
+  return [
+    el('p', { class: 'muted' }, `${plural(runs, 'unreviewed run')}, whose ledger change is not on origin/main at ${S.review.main}.`),
+    el('h3', {}, `${plural(look, 'case needs', 'cases need')} a look`),
+    S.review.cases.filter((c) => c.look.length).map(reviewCase),
+    el('details', {}, el('summary', {}, `${plural(clean, 'clean pass', 'clean passes')}: every assertion passed and no drift`), S.review.cases.filter((c) => !c.look.length).map(reviewCase)),
+    closingBlock(),
+  ];
+}
+
+function batchesSection() {
+  return [
+    S.batches.length === 0 ? el('p', { class: 'muted' }, 'No batch is due.') : S.batches.map(batchCard),
+    S.assisted.length ? [el('h3', { style: 'margin-top:1.2rem' }, 'Assisted cases'), S.assisted.map(assistedCard)] : null,
+  ];
+}
+
+const runsSection = () => (S.runs.length === 0 ? el('p', { class: 'muted' }, 'No run is under way in UAT_TARGET.') : S.runs.map(runUnderWay));
+
+// ---------------------------------------------------------------- variant A: one column
+
+function variantA() {
+  const missing = missingSettings();
+  const openReview = () => { reviewOpen.value = true; paint(); document.getElementById('review')?.scrollIntoView({ behavior: 'smooth' }); };
+  return el('div', { class: 'va' },
+    el('main', {},
+      el('div', { class: 'strip' }, el('h1', {}, 'UAT board'), gateBlock(), reviewNotice(openReview)),
+      el('h2', {}, 'Now'),
+      el('div', { class: 'real-zone' },
+        el('div', { class: 'label' }, 'Real runs: spend the plan\'s quota'),
+        missing.length ? el('p', { class: 'missing' }, `A real run needs ${missing.join(', ')}. Set ${missing.length === 1 ? 'it' : 'them'} and start the board again.`) : null,
+        el('details', { open: missing.length > 0 }, el('summary', { class: 'muted' }, 'Settings a real run reads'), settingsList()),
+        el('div', { style: 'margin-top:.6rem' }, queueBlock())),
+      el('h3', {}, 'Runs under way'),
+      runsSection(),
+      el('h2', {}, 'Batches due'),
+      batchesSection(),
+      el('h2', { id: 'review' }, 'Morning review'),
+      el('div', { class: 'card' }, reviewNotice(() => { reviewOpen.value = !reviewOpen.value; paint(); })),
+      reviewOpen.value || reviewCounts().runs === 0 ? reviewFull() : null,
+      el('h2', {}, 'Passed'),
+      el('details', {}, el('summary', {}, `${S.passedCount} cases passed`), el('p', { class: 'muted' }, '…')),
+      el('p', { class: 'muted' }, `Built from commit ${S.commit}.`)));
+}
+
+// ---------------------------------------------------------------- variant B: control panel and content
+
+function gatePanel() {
+  const percent = Math.round((S.passedCount / S.cases) * 100);
+  return el('section', { class: 'gate-panel' },
+    el('div', { class: 'gate-top' },
+      el('span', { class: 'big' }, String(S.passedCount), el('span', { class: 'of' }, ` / ${S.cases}`)),
+      S.gate === 'clear' ? chip('good', 'Release gate clear') : chip('bad', `Gate closed · ${S.dueCount} due`)),
+    el('div', { class: 'bar' }, el('span', { style: `width:${percent}%` })),
+    el('span', { class: 'muted small' }, `UAT cases passed since ${S.release.name}`));
+}
+
+function armSwitch() {
+  const nudge = nudgeArm;
+  nudgeArm = false;
+  return el('label', { class: `switch${nudge ? ' nudge' : ''}`, for: 'arm' },
+    el('input', { type: 'checkbox', id: 'arm', checked: armed, onchange: (e) => { armed = e.target.checked; paint(); } }),
+    el('span', { class: 'track' }),
+    el('span', {}, armed ? 'Armed for one start' : 'Arm real runs'));
+}
+
+function feedList() {
+  if (feed.length === 0) return el('p', { class: 'muted small', style: 'margin:0' }, 'What each action did, or why the board refused it, shows here, where you can see it from anywhere on the page.');
+  return el('div', { class: 'feed', role: 'status' }, feed.map((f, i) => el('div', { class: `${f.refused ? 'refused' : ''}${i === 0 ? ' latest' : ''}` },
+    el('span', { class: 'dot' }), el('span', {}, f.text), el('span', { class: 'when' }, f.at))));
+}
+
+// The full review, folded to one line until the person opens it.
+function reviewDetails({ look, clean }) {
+  const d = el('details', { class: 'card', open: reviewOpen.value },
+    el('summary', {}, chip(look > 0 ? 'bad' : 'good', `${plural(look, 'case needs', 'cases need')} a look`), ' ', chip('good', plural(clean, 'clean pass', 'clean passes')), ' ', el('span', { class: 'muted' }, 'Open the full review')),
+    el('div', { style: 'margin-top:.6rem' }, reviewFull()));
+  d.addEventListener('toggle', () => { reviewOpen.value = d.open; });
+  return d;
+}
+
+const sectionHead =(title, count, id) => el('h2', id ? { id } : {}, title, count === null ? null : chip('', String(count)));
+
+function variantB() {
+  const missing = missingSettings();
+  const counts = reviewCounts();
+  return el('div', { class: 'vb' },
+    el('aside', { class: 'side' },
+      el('div', { class: 'brand' }, el('h1', {}, 'UAT board'), el('span', { class: 'chip mono', title: 'Built from commit' }, S.commit)),
+      gatePanel(),
+      el('section', { class: 'zone real-zone' },
+        el('div', { class: 'eyebrow real' }, 'Real runs'),
+        el('p', { class: 'muted small', style: 'margin:0' }, 'Starting the queue or a batch runs Claude unattended and spends the plan\'s quota.'),
+        settingsList(),
+        missing.length ? el('p', { class: 'missing' }, `Missing ${missing.join(', ')}: no real run starts until the board has ${missing.length === 1 ? 'it' : 'them'}. Set ${missing.length === 1 ? 'it' : 'them'} and start the board again.`) : armSwitch(),
+        el('div', { class: 'queue' }, queueBlock())),
+      el('section', { class: 'zone' }, el('div', { class: 'eyebrow' }, 'Morning review'), reviewNotice(() => { reviewOpen.value = true; paint(); document.getElementById('review')?.scrollIntoView({ behavior: 'smooth' }); })),
+      el('section', { class: 'zone' }, el('div', { class: 'eyebrow' }, 'What the board answered'), feedList())),
+    el('main', {},
+      sectionHead('Runs under way', S.runs.length), runsSection(),
+      sectionHead('Batches due', S.batches.length), batchesSection(),
+      sectionHead('Morning review', counts.runs ? counts.look + counts.clean : null, 'review'),
+      counts.runs === 0 ? reviewFull() : reviewDetails(counts),
+      sectionHead('Passed', S.passedCount), el('details', {}, el('summary', {}, `${S.passedCount} cases passed`), el('p', { class: 'muted' }, '…'))));
+}
+
+// ---------------------------------------------------------------- variant C: tabs and a toast
+
+function variantC() {
+  const { look, runs } = reviewCounts();
+  const tab = (id, label, badge) => el('button', { type: 'button', class: proto.tab === id ? 'on' : '', onclick: () => { proto.tab = id; paint(); } }, label, badge ? chip('bad', badge) : null);
+  const missing = missingSettings();
+  const body = {
+    now: [
+      el('div', { class: 'real-zone' },
+        el('div', { class: 'label' }, 'Real runs: spend the plan\'s quota'),
+        missing.length ? el('p', { class: 'missing' }, `A real run needs ${missing.join(', ')}.`) : null,
+        el('details', { open: missing.length > 0 }, el('summary', { class: 'muted' }, 'Settings a real run reads'), settingsList()),
+        el('div', { style: 'margin-top:.6rem' }, queueBlock())),
+      el('h2', {}, 'Runs under way'), runsSection(),
+      runs ? el('div', { class: 'card notice', style: 'margin-top:1rem' }, el('strong', {}, 'Morning review: '), reviewNotice(() => { proto.tab = 'review'; paint(); })) : null,
+    ],
+    batches: [missing.length ? el('p', { class: 'missing' }, `A real run needs ${missing.join(', ')}.`) : null, batchesSection()],
+    review: reviewFull(),
+    passed: [el('p', { class: 'muted' }, `${S.passedCount} cases passed since ${S.release.name}.`)],
+  }[proto.tab];
+  return el('div', { class: 'vc' },
+    el('header', {},
+      el('div', { class: 'top' }, el('h1', {}, 'UAT board'), gateBlock(), S.queue ? chip('good', 'queue under way') : null, S.runs.length ? chip('good', `${plural(S.runs.length, 'run')} under way`) : null),
+      el('nav', {}, tab('now', 'Now'), tab('batches', `Batches (${S.batches.length})`), tab('review', 'Review', look ? String(look) : null), tab('passed', 'Passed'))),
+    el('main', {}, body, el('p', { class: 'muted', style: 'margin-top:2rem' }, `Built from commit ${S.commit}.`)),
+    toast ? el('div', { class: `toast${toast.refused ? ' refused' : ''}`, role: 'status' }, toast.text, ' ', el('button', { type: 'button', onclick: () => { toast = null; paint(); } }, 'Dismiss')) : null);
+}
+
+// ---------------------------------------------------------------- paint
+
+const VARIANTS = { b: ['B — control panel + content', variantB], a: ['A — one column', variantA], c: ['C — tabs + toast', variantC] };
+const PALETTES = { poimandres: 'Poimandres', 'ayu-dark': 'Ayu Dark', 'tokyo-night': 'Tokyo Night', mocha: 'Catppuccin Mocha', macchiato: 'Catppuccin Macchiato', 'rose-pine': 'Rosé Pine' };
+
+function protoBar() {
+  const select = (key, options) => el('select', { onchange: (e) => setProto(key, e.target.value) }, Object.entries(options).map(([v, l]) => el('option', { value: v, selected: proto[key] === v }, l)));
+  const json = document.getElementById('proto-json');
+  return [
+    el('strong', {}, 'PROTOTYPE #272'),
+    el('label', {}, 'Tema ', select('palette', PALETTES)),
+    el('label', {}, 'Estado ', select('state', { empty: 'Sin runs', underway: 'Runs en marcha', unreviewed: 'Noche sin revisar', passedover: 'Batch que la cola salta' })),
+    el('label', {}, 'Ajustes ', select('settings', { ok: 'Todos', 'no-source': 'Falta UAT_SOURCE', 'no-thresholds': 'Falta UAT_MAX_WEEKLY' })),
+    el('label', {}, 'Variante ', select('variant', Object.fromEntries(Object.entries(VARIANTS).map(([k, [l]]) => [k, l])))),
+    el('button', { type: 'button', onclick: () => { json.hidden = !json.hidden; json.textContent = JSON.stringify(S, null, 2); } }, 'Estado JSON'),
+  ];
+}
+
+function paint() {
+  const y = window.scrollY;
+  document.documentElement.dataset.palette = proto.palette;
+  document.getElementById('app').replaceChildren(VARIANTS[proto.variant][1]());
+  document.getElementById('proto').replaceChildren(...protoBar());
+  const json = document.getElementById('proto-json');
+  if (!json.hidden) json.textContent = JSON.stringify(S, null, 2);
+  window.scrollTo(0, y);
+}
+
+paint();
+</script>
+</body>
+</html>
