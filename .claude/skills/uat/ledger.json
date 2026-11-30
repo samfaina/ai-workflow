@@ -119,6 +119,13 @@
     "date": "2026-11-10T18:16:44.000Z",
     "issue": 105
   },
+  "aw-intake-investigation": {
+    "verdict": "Pass",
+    "fingerprint": "c242ee228b9f7f0a5b969c8e6f5a78320073b28ac4ac3f90038667c4fbd4eb59",
+    "kitCommit": "d211d0838bc4c0be3ad2767474f7f381ef3dd652",
+    "date": "2026-11-30T16:29:45.059Z",
+    "issue": 277
+  },
   "aw-intake-performance": {
     "verdict": "Pass",
     "fingerprint": "0b034e188ffc736e5fa7336306e93f02201eaa712adea89cda3955a4eb4b8061",
