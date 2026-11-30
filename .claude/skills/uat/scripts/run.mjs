@@ -23,6 +23,9 @@
 // usage error that names it. These lines copy the usage lines of COMMANDS,
 // which parseArgs reads, and a test holds the two the same.
 //
+// board, queue and auto read each UAT variable missing from their environment
+// from the Windows user environment (user-environment.mjs).
+//
 // --source defaults to UAT_SOURCE. For init and auto only, --run defaults to
 // <UAT_TARGET>/<yyyymmdd>; every other command needs the run folder by name,
 // except due, which reads only the case files and the UAT ledger, and with
@@ -83,6 +86,7 @@ import { LAUNCH_FILE, launchAuto, launchDetached, LOG_FILE, readLog } from './la
 import { logFolder } from './log-folder.mjs';
 import { Refused } from './refused.mjs';
 import { cites, morningReview, runOrder } from './review.mjs';
+import { fillFromUserEnvironment } from './user-environment.mjs';
 
 const skillDir = join(dirname(fileURLToPath(import.meta.url)), '..');
 const kitRoot = join(skillDir, '..', '..', '..').replaceAll('\\', '/');
@@ -1880,6 +1884,10 @@ const COMMANDS = {
 };
 // The commands that read no run folder of their own.
 const NO_RUN = ['due', 'status', 'board', 'queue'];
+// The commands that read each UAT variable missing from their environment
+// from the Windows user environment (user-environment.mjs), and pass it on to
+// every run they start.
+const READS_USER_ENVIRONMENT = ['board', 'queue', 'auto'];
 const usageLine = (command) => `node run.mjs ${command} ${COMMANDS[command].usage}`;
 const optionsOf = (command) => [...COMMANDS[command].usage.matchAll(/--([a-z-]+)/g)].map(([, name]) => name);
 
@@ -1887,6 +1895,7 @@ const [command, ...rest] = process.argv.slice(2);
 if (!Object.hasOwn(COMMANDS, command ?? '')) usage(`usage:\n${Object.keys(COMMANDS).map((name) => `  ${usageLine(name)}`).join('\n')}`);
 try {
   const options = parseArgs(command, rest);
+  if (READS_USER_ENVIRONMENT.includes(command)) fillFromUserEnvironment();
   const startsRuns = command === 'init' || command === 'auto';
   if (startsRuns && !options.run && process.env.UAT_TARGET) options.run = join(process.env.UAT_TARGET, today());
   if (!options.run && !NO_RUN.includes(command)) usage(startsRuns ? '--run <dir> is required, or the UAT_TARGET environment variable' : '--run <dir> is required');

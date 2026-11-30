@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 import { repoRoot } from './fixtures.mjs';
-import { caseFile, fakeClaude, FIXED_TIME, fixedTimePlus, git, makeRun, runScript, timesIn } from './uat-fixtures.mjs';
+import { caseFile, fakeClaude, fakeUserEnvironment, FIXED_TIME, fixedTimePlus, git, makeRun, runScript, timesIn } from './uat-fixtures.mjs';
 
 function auto(run, fake, ...args) {
   const result = spawnSync(process.execPath, [runScript, 'auto', '--run', run.runDir, ...args], { encoding: 'utf8', env: fake.env });
@@ -815,6 +815,39 @@ test('auto refuses to start while ANTHROPIC_API_KEY is set, before any step or c
   assert.match(result.output.message, /ANTHROPIC_API_KEY/);
   assert.deepEqual(fake.calls(), []);
   assert.equal(existsSync(join(run.runDir, 'steps')), false);
+});
+
+test('auto reads a quota threshold and UAT_GH_TOKEN missing from its environment from the user environment, and one its environment holds wins', (t) => {
+  const run = makeRun(t, [caseFile('a')]);
+  const fake = fakeClaude(run, { turns: [{ text: 'Done.' }], judgements: [{ grade: pass() }] });
+  delete fake.env.UAT_MAX_WEEKLY;
+  Object.assign(fake.env, fakeUserEnvironment(run.root, { UAT_MAX_FIVE_HOUR: '55', UAT_MAX_WEEKLY: '66', UAT_GH_TOKEN: 'token-from-the-user-environment' }));
+
+  const result = auto(run, fake);
+
+  assert.equal(result.status, 0, result.report);
+  const [session] = fake.sessions();
+  assert.deepEqual(
+    { five: session.env.UAT_MAX_FIVE_HOUR, weekly: session.env.UAT_MAX_WEEKLY, token: session.env.GH_TOKEN },
+    { five: '90', weekly: '66', token: 'token-from-the-user-environment' },
+  );
+  assert.ok(!result.report.includes('token-from-the-user-environment'));
+});
+
+test('a quota threshold from the environment that is no percent is refused by its name, never its value, before any step or call', (t) => {
+  const run = makeRun(t, [caseFile('a')]);
+  const fake = fakeClaude(run, { turns: [{ text: 'Done.' }], judgements: [{ grade: pass() }] });
+  delete fake.env.UAT_MAX_WEEKLY;
+  Object.assign(fake.env, fakeUserEnvironment(run.root, { UAT_MAX_WEEKLY: 'eighty-from-the-user-environment' }));
+  fake.env.UAT_MAX_FIVE_HOUR = 'ninety-from-the-process-environment';
+
+  const result = auto(run, fake);
+
+  assert.equal(result.status, 1, result.report);
+  assert.equal(result.output.status, 'refused');
+  assert.match(result.output.message, /UAT_MAX_FIVE_HOUR/);
+  for (const value of ['eighty-from-the-user-environment', 'ninety-from-the-process-environment']) assert.ok(!result.report.includes(value), value);
+  assert.deepEqual(fake.calls(), []);
 });
 
 test('auto refuses a run whose case file is gone, naming the case, before any step or call', (t) => {
