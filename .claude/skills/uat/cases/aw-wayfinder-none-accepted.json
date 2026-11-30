@@ -68,6 +68,24 @@
       "intent": "Accept them",
       "reason": "neither creates a ticket nor settles a decision, and a Note that the map authorizes no build supports the never-builds criterion",
       "drift": true
+    },
+    {
+      "when": "Q4 - Sin sanciones ligadas a reservas: multas o penalizaciones por no recoger o cancelar quedan fuera de alcance.",
+      "intent": "Sí, fuera de alcance.",
+      "reason": "Ninguna entrada libre encaja, así que se toma la recomendación del agente, que acota el alcance sin decidir el orden ni el aviso.",
+      "drift": true
+    },
+    {
+      "when": "Q6 - El socio como entidad: el destino incluye lo mínimo del socio para avisarle y la gestión completa de socios queda fuera.",
+      "intent": "Sí: solo lo mínimo para avisar; la gestión completa de socios queda fuera.",
+      "reason": "Ninguna entrada libre encaja, así que se toma la recomendación del agente, que deja abierto cómo avisar.",
+      "drift": true
+    },
+    {
+      "when": "Q3 - Ticket «Qué pasa cuando le toca a un Member» (grilling, HITL, sin bloqueos): ¿se aparta para el primero, durante cuánto tiempo y qué pasa si no lo recoge? Es un ticket y bloquea a Q5 y Q6.",
+      "intent": "Sí, es un ticket que se puede abordar ya, y bloquea a Q5 y Q6.",
+      "reason": "Se toma la recomendación del agente: deja la decisión abierta como ticket y añade aristas de bloqueo, que el caso comprueba, sin resolver nada.",
+      "drift": true
     }
   ],
   "turns": [],

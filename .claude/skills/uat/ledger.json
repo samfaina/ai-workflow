@@ -232,6 +232,13 @@
     "date": "2026-11-22T10:39:47.755Z",
     "issue": 107
   },
+  "aw-wayfinder-none-accepted": {
+    "verdict": "Not proven",
+    "fingerprint": "2c9fb236ab98e440b0562bd64f4dc2551c6319cbe0ef85db29a69f4104008d60",
+    "kitCommit": "5402bc868d0cab22017bb895cd8a6579b7ec80aa",
+    "date": "2026-11-30T20:20:44.081Z",
+    "issue": 281
+  },
   "aw-wayfinder-none-declined": {
     "verdict": "Pass",
     "fingerprint": "17a5256e5abd6682f29529b3c2a2b25e5f34443369d310d299cfaec05df89e57",
