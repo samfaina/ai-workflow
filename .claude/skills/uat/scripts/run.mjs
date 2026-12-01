@@ -13,6 +13,7 @@
 //   node run.mjs report --run <dir> [--issue <n>]
 //   node run.mjs clean  --run <dir>
 //   node run.mjs retry  --run <dir>
+//   node run.mjs regrade --run <dir> --case <id> [--cases-dir <dir>] [--judge-model <m>]
 //   node run.mjs due    [--cases-dir <dir>] [--release]
 //   node run.mjs status [--cases-dir <dir>] [--issues <file>] [--json]
 //   node run.mjs auto   --run <dir> [--source <repo>] [--cases a,b] [--cases-dir <dir>] [--judge-model <m>] [--max-five-hour <pct>] [--max-weekly <pct>] [--until <time>] [--stop-file <file>]
@@ -60,6 +61,12 @@
 // retry records, in a finished run's folder, that its batch is to run again
 // though its last run did not pass.
 //
+// regrade runs the UAT driver's grade judgement again on a finished step of an
+// unattended run, with this checkout's grader, and writes the new grades in
+// the step folder beside the old ones. It only reports: the result, state.json
+// and the ledger stay as they were, and it works only until the run is
+// cleaned. See regrade.mjs.
+//
 // Everything lives in the run folder, outside this repo, except what a run
 // changes in the case files (drift) and the UAT ledger, `ledger.json` beside
 // the cases folder, which report updates. The source repo is only ever read:
@@ -80,10 +87,12 @@ import { CUT_OFF, cutOffAt, now, STOP_REASONS, stopReason } from './clock.mjs';
 import { CLOSING_FILE, closeStep } from './closing.mjs';
 import { auto, needsGitHub, PAUSE_FILE, QUOTA_STOPS, requirePwsh, thresholdsOf } from './driver.mjs';
 import { caseFileOf, fingerprint, fixtureFile, readCase, skillFolderOf } from './fingerprint.mjs';
+import { assertionResultsOf, SKIPPED, validateGrades } from './grades.mjs';
 import { alive, holderOf, takeHold } from './hold.mjs';
 import { readJson, readJsonOrNull, writeJson } from './json-file.mjs';
 import { LAUNCH_FILE, launchAuto, launchDetached, LOG_FILE, readLog } from './launch.mjs';
 import { logFolder } from './log-folder.mjs';
+import { regrade } from './regrade.mjs';
 import { Refused } from './refused.mjs';
 import { cites, morningReview, runOrder } from './review.mjs';
 import { fillFromUserEnvironment, USER_VARIABLES } from './user-environment.mjs';
@@ -443,28 +452,6 @@ function check(options) {
   });
 }
 
-const VERDICTS = ['Pass', 'Fail', 'Not proven'];
-const SKIPPED = 'Not run'; // the verdict skip records
-
-function validateGrades(grades, uatCase, assertionResults, checks) {
-  if (!VERDICTS.includes(grades.verdict)) throw new Refused(`verdict must be one of ${VERDICTS.join(', ')}`);
-  if (!grades.line) throw new Refused('grades need a line: what was checked, in one sentence');
-  const judged = new Map((grades.judge ?? []).map((g) => [g.criterion, g]));
-  for (const { judge } of (uatCase.assertions ?? []).filter((a) => a.judge)) {
-    const grade = judged.get(judge);
-    if (!grade) throw new Refused(`judge criterion not graded: ${judge}`);
-    if (!grade.evidence) throw new Refused(`no evidence for criterion: ${judge}`);
-  }
-  if (grades.verdict !== 'Pass') return;
-  (uatCase.turns ?? []).forEach((turn, index) => {
-    if (turn.assertions && !checks.turns[index + 1]) throw new Refused(`cannot be Pass: turn ${index + 1} was never checked`);
-  });
-  const failed = assertionResults.filter((r) => !r.ok).map((r) => r.name);
-  if (failed.length > 0) throw new Refused(`cannot be Pass: failed assertions: ${failed.join(', ')}`);
-  const unproven = (grades.judge ?? []).filter((g) => g.result !== 'pass').map((g) => g.criterion);
-  if (unproven.length > 0) throw new Refused(`cannot be Pass: criteria not passed: ${unproven.join('; ')}`);
-}
-
 function record(options) {
   const runDir = resolve(options.run);
   const state = loadState(runDir);
@@ -472,7 +459,7 @@ function record(options) {
   const grades = readJson(options.grades);
   const checks = loadChecks(stepDir);
   if (!checks.final) throw new Refused('run check before record');
-  const assertionResults = [...Object.values(checks.turns).flat(), ...checks.final];
+  const assertionResults = assertionResultsOf(checks);
   validateGrades(grades, uatCase, assertionResults, checks);
 
   const keepsPoint = grades.verdict === 'Pass' || options['keep-point'] === 'yes';
@@ -1939,6 +1926,13 @@ const COMMANDS = {
   report: { action: report, usage: '--run <dir> [--issue <n>]' },
   clean: { action: clean, usage: '--run <dir>' },
   retry: { action: retry, usage: '--run <dir>' },
+  regrade: {
+    action: (options) => {
+      if (!options.case) usage('regrade needs --case <id>');
+      print(regrade(options));
+    },
+    usage: '--run <dir> --case <id> [--cases-dir <dir>] [--judge-model <m>]',
+  },
   due: { action: due, usage: '[--cases-dir <dir>] [--release]' },
   status: { action: status, usage: '[--cases-dir <dir>] [--issues <file>] [--json]' },
   auto: { action: async (options) => print(await auto(options)), usage: '--run <dir> [--source <repo>] [--cases a,b] [--cases-dir <dir>] [--judge-model <m>] [--max-five-hour <pct>] [--max-weekly <pct>] [--until <time>] [--stop-file <file>]' },

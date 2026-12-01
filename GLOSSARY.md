@@ -383,3 +383,7 @@ _Avoid_: dashboard, panel, UI
 **Morning review**:
 The review, on the UAT board, of the unreviewed runs that close together in one pull request: those that ran their cases in the UAT queue's checkout. An unreviewed run that ran its cases from another checkout is not part of it and is closed where it ran.
 _Avoid_: night, nightly review
+
+**Regrade**:
+The UAT driver's grade of a finished step of an unattended run, run again with the grader of the current checkout, to see what a grader fix changes. It only reports: the run's result and the UAT ledger keep the grade recorded, and a better grade reaches the ledger only when the batch is retried and runs again. It needs the step folder, so it works only until the run is cleaned.
+_Avoid_: re-record, re-run
