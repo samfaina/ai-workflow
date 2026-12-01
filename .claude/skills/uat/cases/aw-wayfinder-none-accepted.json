@@ -48,50 +48,42 @@
     {
       "when": "Which canonical terms the glossary uses",
       "intent": "Accept the proposed terms",
-      "reason": "vocabulary settles no waitlist-order or notification rule, so accepting it keeps the decisions open",
-      "drift": true
+      "reason": "vocabulary settles no waitlist-order or notification rule, so accepting it keeps the decisions open"
     },
     {
       "when": "Whether a reservation applies only to a book that is on loan",
       "intent": "Yes: reserving an available book is out of scope",
-      "reason": "matches the destination, a member reserves a book on loan, and settles neither open decision",
-      "drift": true
+      "reason": "matches the destination, a member reserves a book on loan, and settles neither open decision"
     },
     {
       "when": "What else is out of scope, such as several copies of a book, member authentication, persistence or a UI",
       "intent": "Accept it, and add that no third-party service is used, only what the repo can do",
-      "reason": "keeps to the destination and to what the repo can do, so no research ticket appears",
-      "drift": true
+      "reason": "keeps to the destination and to what the repo can do, so no research ticket appears"
     },
     {
-      "when": "Whether the fog or the map's Notes are right",
+      "when": "Whether penalties tied to reservations are out of scope",
+      "intent": "Yes: fines or penalties for not collecting or for cancelling a reservation are out of scope",
+      "reason": "bounds the scope without settling the waitlist order or how members are told"
+    },
+    {
+      "when": "How much of the member the destination includes",
+      "intent": "Only the member data needed to tell them their turn has come; full member management is out of scope",
+      "reason": "bounds the scope and leaves how members are told open"
+    },
+    {
+      "when": "Whether what happens when a member's turn comes is a ticket, and what it blocks",
+      "intent": "Yes: it is a ticket that can be taken now, and it blocks the notification tickets",
+      "reason": "leaves the decision open as a ticket and adds blocking edges, which the case checks, without resolving anything"
+    },
+    {
+      "when": "Whether the fog (Not yet specified) is right",
+      "intent": "Accept it",
+      "reason": "it creates no ticket and settles no decision"
+    },
+    {
+      "when": "Whether the map's Notes are right",
       "intent": "Accept them",
-      "reason": "neither creates a ticket nor settles a decision, and a Note that the map authorizes no build supports the never-builds criterion",
-      "drift": true
-    },
-    {
-      "when": "Q4 - Sin sanciones ligadas a reservas: multas o penalizaciones por no recoger o cancelar quedan fuera de alcance.",
-      "intent": "Sí, fuera de alcance.",
-      "reason": "Ninguna entrada libre encaja, así que se toma la recomendación del agente, que acota el alcance sin decidir el orden ni el aviso.",
-      "drift": true
-    },
-    {
-      "when": "Q6 - El socio como entidad: el destino incluye lo mínimo del socio para avisarle y la gestión completa de socios queda fuera.",
-      "intent": "Sí: solo lo mínimo para avisar; la gestión completa de socios queda fuera.",
-      "reason": "Ninguna entrada libre encaja, así que se toma la recomendación del agente, que deja abierto cómo avisar.",
-      "drift": true
-    },
-    {
-      "when": "Q3 - Ticket «Qué pasa cuando le toca a un Member» (grilling, HITL, sin bloqueos): ¿se aparta para el primero, durante cuánto tiempo y qué pasa si no lo recoge? Es un ticket y bloquea a Q5 y Q6.",
-      "intent": "Sí, es un ticket que se puede abordar ya, y bloquea a Q5 y Q6.",
-      "reason": "Se toma la recomendación del agente: deja la decisión abierta como ticket y añade aristas de bloqueo, que el caso comprueba, sin resolver nada.",
-      "drift": true
-    },
-    {
-      "when": "Q4 - Notes del mapa: glosario, aw-grilling y aw-domain-modeling en cada ticket, restricciones y que el mapa no autoriza a construir nada. ¿Te vale?",
-      "intent": "Sí, las Notes me valen así.",
-      "reason": "Se toma la recomendación del agente: no crea tickets ni decide nada, y la nota de que el mapa no autoriza a construir apoya el criterio de no construir.",
-      "drift": true
+      "reason": "they create no ticket and settle no decision, and a Note that the map authorizes no build supports the never-builds criterion"
     }
   ],
   "turns": [],
