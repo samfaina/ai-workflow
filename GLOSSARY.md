@@ -379,3 +379,7 @@ _Avoid_: night run, nightly batch, schedule
 **UAT board**:
 The local page that shows the state of UAT: each batch with whether it is due, the runs under way case by case, and the unreviewed runs ready for review. From it the person starts an unattended run or the UAT queue, or copies a batch's `/uat` line to conduct it instead.
 _Avoid_: dashboard, panel, UI
+
+**Morning review**:
+The review, on the UAT board, of the unreviewed runs that close together in one pull request: those that ran their cases in the UAT queue's checkout. An unreviewed run that ran its cases from another checkout is not part of it and is closed where it ran.
+_Avoid_: night, nightly review

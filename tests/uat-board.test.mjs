@@ -943,6 +943,15 @@ async function fixtureRun(kit, name, steps, { finished = true, launch, script = 
 }
 
 const reviewOf = async (url) => getJson(new URL('/api/review', url));
+
+// The queue's worktree in the kit's UAT_TARGET, at origin/main, as a board
+// start or the queue makes it, and its run.mjs: a run made with it ran its
+// cases there, so it closes on the board.
+function queueWorktreeOf(kit) {
+  const worktree = join(kit.target, 'worktree');
+  git(kit.dir, 'worktree', 'add', '-q', '--no-track', '-B', 'uat/queue', worktree, kit.originMain());
+  return { worktree, script: join(worktree, '.claude', 'skills', 'uat', 'scripts', 'run.mjs') };
+}
 const nothingToReplay = () => ({ turns: [], judgements: [] });
 const passing = (line, judge = []) => ({ verdict: 'Pass', line, judge, findings: [] });
 
@@ -962,11 +971,12 @@ const reviewCases = [
   caseFile('skipped', { order: 7 }),
 ];
 
-test('the review holds the cases of every unreviewed run, first each that needs a look and why, then each clean pass, with what review.md holds and the ref of a run not at main', async (t) => {
+test('the review holds each unreviewed run that closes here, newest first, each with first its cases that need a look and why, then its clean passes, with what review.md holds and the ref of a run not at main, and holds apart a run closed elsewhere', async (t) => {
   const { kit, url } = await kitBoard(t, reviewCases, nothingToReplay);
-  // The earlier run's folder, run-b, sorts after the later one's by name: the order
-  // follows when each run started, never the folder names.
-  await fixtureRun(kit, 'run-b', [
+  const { script } = queueWorktreeOf(kit);
+  // The later run's folder, run-b, sorts after the earlier one's by name: the
+  // review puts the newest run first, never by the folder names.
+  await fixtureRun(kit, 'run-a', [
     { case: 'clean', grades: passing('README.md still says hello.') },
     { case: 'uncited', grades: passing('The skill explained itself.', [
       { criterion: explains, result: 'pass', evidence: 'it looked right' },
@@ -976,8 +986,8 @@ test('the review holds the cases of every unreviewed run, first each that needs 
     ]) },
     { case: 'failed', grades: { verdict: 'Fail', line: 'The skill never wrote missing.md.', judge: [], findings: [{ kind: 'skill', text: 'the skill stops before it writes' }, { kind: 'environment', text: 'the clone was slow' }] } },
     { case: 'drifted', drift: true, grades: passing('Done, after a question the case did not hold.') },
-  ]);
-  await fixtureRun(kit, 'run-a', [
+  ], { script });
+  await fixtureRun(kit, 'run-b', [
     { case: 'reset', reset: true, grades: passing('Done on its second try.') },
     { case: 'cited', grades: passing('The skill said what it changed.', [
       { criterion: explains, result: 'pass', evidence: 'its last message says "I will add a note to README.md"' },
@@ -987,7 +997,10 @@ test('the review holds the cases of every unreviewed run, first each that needs 
       { criterion: builds, result: 'pass', evidence: 'Makefile:12 holds the new target' },
     ]) },
     { case: 'skipped', skip: 'An assisted case, which only runs with a person.' },
-  ], { launch: { by: 'board', ref: 'feature/x', commit: kit.originMain(), pid: 0, startedAt: '2026-01-01T00:00:00.000Z', endedAt: '2026-01-01T01:00:00.000Z', exit: 0 } });
+  ], { script, launch: { by: 'board', ref: 'feature/x', commit: kit.originMain(), pid: 0, startedAt: '2026-01-01T00:00:00.000Z', endedAt: '2026-01-01T01:00:00.000Z', exit: 0 } });
+  // Conducted from the kit checkout, the newest of all, so its ledger change
+  // is there, not in the worktree.
+  await fixtureRun(kit, 'run-c', [{ case: 'clean', grades: passing('README.md says hello, from another checkout.') }]);
 
   const review = await reviewOf(url);
 
@@ -995,21 +1008,28 @@ test('the review holds the cases of every unreviewed run, first each that needs 
   assert.equal(review.body.main, kit.originMain(), 'unreviewed against origin/main');
   assert.equal(review.body.fetched, true);
   assert.deepEqual(review.body.runs.map(({ run, by, ref, cases }) => ({ run, by, ref, cases })), [
-    { run: 'run-b', by: null, ref: null, cases: ['clean', 'uncited', 'failed', 'drifted'] },
-    { run: 'run-a', by: 'board', ref: 'feature/x', cases: ['reset', 'cited', 'skipped'] },
-  ]);
-  assert.deepEqual(review.body.cases.map((each) => [each.case, each.look]), [
-    ['failed', ['not-passed']],
-    ['skipped', ['not-passed']],
-    ['drifted', ['drift']],
-    ['reset', ['reset']],
-    ['uncited', ['uncited-evidence']],
-    ['clean', []],
-    ['cited', []],
-  ]);
-  const byId = Object.fromEntries(review.body.cases.map((each) => [each.case, each]));
+    { run: 'run-b', by: 'board', ref: 'feature/x', cases: ['reset', 'cited', 'skipped'] },
+    { run: 'run-a', by: null, ref: null, cases: ['clean', 'uncited', 'failed', 'drifted'] },
+  ], 'newest first, each with its cases in run order');
+  assert.deepEqual(review.body.runs.map((run) => run.entries.map((each) => [each.run, each.case, each.look])), [
+    [
+      ['run-b', 'skipped', ['not-passed']],
+      ['run-b', 'reset', ['reset']],
+      ['run-b', 'cited', []],
+    ],
+    [
+      ['run-a', 'failed', ['not-passed']],
+      ['run-a', 'drifted', ['drift']],
+      ['run-a', 'uncited', ['uncited-evidence']],
+      ['run-a', 'clean', []],
+    ],
+  ], 'within a run, each case that needs a look by its first reason, then each clean pass, and no case of another run');
+  assert.deepEqual(review.body.elsewhere.map(({ run, cases, entries }) => ({ run, cases, look: entries.map((each) => each.look) })), [
+    { run: 'run-c', cases: ['clean'], look: [[]] },
+  ], 'a run conducted from another checkout is held apart, with its cases');
+  const byId = Object.fromEntries(review.body.runs.flatMap((run) => run.entries).map((each) => [each.case, each]));
   assert.deepEqual(byId.failed, {
-    run: 'run-b',
+    run: 'run-a',
     ref: null,
     case: 'failed',
     title: 'failed',
@@ -1030,28 +1050,30 @@ test('the review holds the cases of every unreviewed run, first each that needs 
   assert.deepEqual(byId.clean.assertions, [{ name: 'README.md', ok: true }]);
 
   assert.deepEqual((await reviewOf(url)).body, review.body, 'the same review every time');
-  assert.deepEqual((await stateOf(url)).reported, ['run-a', 'run-b'], 'the state names each run whose report has run, for the page to read the review again when one is added');
+  assert.deepEqual((await stateOf(url)).reported, ['run-a', 'run-b', 'run-c'], 'the state names each run whose report has run, for the page to read the review again when one is added');
 });
 
 test('a run whose ledger change is on origin/main, or whose report has not run, is not in the review, and with no finished run the review is empty', async (t) => {
   const { kit, url } = await kitBoard(t, [caseFile('a', { order: 1 }), caseFile('b', { order: 2 })], nothingToReplay);
-  assert.deepEqual((await reviewOf(url)).body, { main: null, fetched: false, runs: [], cases: [] }, 'no run folder yet');
-  await fixtureRun(kit, 'first', [{ case: 'a', grades: passing('Done a.') }]);
+  assert.deepEqual((await reviewOf(url)).body, { main: null, fetched: false, runs: [], elsewhere: [] }, 'no run folder yet');
+  const { worktree, script } = queueWorktreeOf(kit);
+  await fixtureRun(kit, 'first', [{ case: 'a', grades: passing('Done a.') }], { script });
   assert.deepEqual((await reviewOf(url)).body.runs.map((run) => run.run), ['first']);
 
   // The review of the first run merges its ledger change into main.
-  git(kit.dir, 'add', '-A');
-  git(kit.dir, 'commit', '-q', '-m', 'the review of the first run');
-  git(kit.dir, 'push', '-q', 'origin', 'HEAD:main');
-  await fixtureRun(kit, 'second', [{ case: 'b', grades: passing('Done b.') }]);
-  await fixtureRun(kit, 'under-way', [{ case: 'a', grades: passing('Done a again.') }, { case: 'b', grades: passing('Done b again.') }], { finished: false });
+  git(worktree, 'add', '-A');
+  git(worktree, 'commit', '-q', '-m', 'the review of the first run');
+  git(worktree, 'push', '-q', 'origin', 'HEAD:main');
+  await fixtureRun(kit, 'second', [{ case: 'b', grades: passing('Done b.') }], { script });
+  await fixtureRun(kit, 'under-way', [{ case: 'a', grades: passing('Done a again.') }, { case: 'b', grades: passing('Done b again.') }], { finished: false, script });
 
   const review = await reviewOf(url);
 
   assert.equal(review.status, 200, JSON.stringify(review.body));
   assert.equal(review.body.main, kit.originMain());
   assert.deepEqual(review.body.runs.map((run) => run.run), ['second']);
-  assert.deepEqual(review.body.cases.map((each) => [each.run, each.case, each.look]), [['second', 'b', []]]);
+  assert.deepEqual(review.body.runs[0].entries.map((each) => [each.run, each.case, each.look]), [['second', 'b', []]]);
+  assert.deepEqual(review.body.elsewhere, []);
 });
 
 test('when origin cannot be fetched, the review is read against the origin/main fetched last, and says why', async (t) => {
@@ -1066,7 +1088,10 @@ test('when origin cannot be fetched, the review is read against the origin/main 
   assert.equal(review.body.main, fetchedLast);
   assert.equal(review.body.fetched, false);
   assert.match(review.body.fetchError, /git fetch origin main failed/);
-  assert.deepEqual(review.body.runs.map((run) => run.run), ['offline']);
+  // With no queue's worktree in UAT_TARGET, no run closes here: each is held
+  // apart, and the review is empty.
+  assert.deepEqual(review.body.runs, []);
+  assert.deepEqual(review.body.elsewhere.map((run) => run.run), ['offline']);
 });
 
 // Closing the morning review: the night's runs in the queue's worktree, and

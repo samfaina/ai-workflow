@@ -123,6 +123,7 @@
   .switch.nudge .track { animation: nudge .7s ease-out 2; }
   .review-strip { display: flex; flex-wrap: wrap; gap: .45rem; align-items: center; }
   summary .review-strip { display: inline-flex; vertical-align: middle; margin-left: .2rem; }
+  .run-lines .review-strip { display: flex; margin: .35rem 0 0; }
   .feed { display: grid; gap: .4rem; font-size: .8rem; }
   .feed > div { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .1rem .5rem; padding: .45rem .55rem; border-radius: .4rem; background: var(--card); border: 1px solid var(--line); overflow-wrap: anywhere; }
   .feed > div .dot { margin-top: .45rem; color: var(--good); }
@@ -619,10 +620,13 @@ const LOOK = {
 const titledList = (title, items) => (items.length === 0 ? null : [el('p', {}, el('strong', {}, title)), el('ul', {}, items)]);
 
 // One case of the review: what review.md holds of it, and why it needs a look.
-function reviewCase(entry) {
+// Its run's heading names its run, so the case does not. A case of a run
+// closed elsewhere is folded, as a clean pass is, since it is no part of the
+// review.
+function reviewCase(entry, { away = false } = {}) {
   const key = `${entry.run}/${entry.case}`;
   const details = el('details', { class: entry.look.length > 0 ? 'case look' : 'case', 'data-keep': 'review' },
-    el('summary', {}, el('strong', { class: `verdict-${entry.verdict}` }, entry.verdict), ': ', entry.title, ' — ', el('code', {}, entry.run), atRef(entry)),
+    el('summary', {}, el('strong', { class: `verdict-${entry.verdict}` }, entry.verdict), ': ', entry.title),
     entry.look.length === 0 ? null : el('ul', {}, entry.look.map((reason) => el('li', { class: 'warn' }, (LOOK[reason] ?? (() => reason))(entry)))),
     el('p', {}, 'Case ', el('code', {}, entry.case), '. ', entry.line),
     titledList('Assertions', entry.assertions.map((a) => el('li', {}, el('span', { class: a.ok ? 'ok' : 'error' }, a.ok ? 'pass' : 'fail'), `: ${a.name}${a.detail ? `: ${a.detail}` : ''}`))),
@@ -635,7 +639,7 @@ function reviewCase(entry) {
       ...entry.findings.environment.map((f) => el('li', {}, `Environment problem: ${f}`)),
     ]),
   );
-  const folded = entry.look.length === 0;
+  const folded = away || entry.look.length === 0;
   details.open = reviewOpen.get(key) ?? !folded;
   // The browser fires toggle for the line above too: only a state other than
   // the case's own is the person's choice, kept across a refresh.
@@ -646,19 +650,43 @@ function reviewCase(entry) {
   return details;
 }
 
-// The cases of the review that need a look, and the clean passes.
+// How many runs the review holds: the runs closed elsewhere are no part of it.
 function reviewCounts() {
-  const cases = review.value?.cases ?? [];
-  const look = cases.filter((entry) => entry.look.length > 0).length;
-  return { runs: review.value?.runs.length ?? 0, look, clean: cases.length - look };
+  return { runs: review.value?.runs.length ?? 0, elsewhere: review.value?.elsewhere.length ?? 0 };
 }
 
-// The review in one line: how many cases need a look and how many passed clean.
+// A run's cases that need a look, and its clean passes.
+function runCounts(run) {
+  const look = run.entries.filter((entry) => entry.look.length > 0).length;
+  return { look, clean: run.entries.length - look };
+}
+
+// A run's counts in one line: how many cases need a look and how many passed clean.
 function reviewChips({ look, clean }) {
   return [
     chip(look > 0 ? 'bad' : 'good', `${plural(look, 'case needs', 'cases need')} a look`),
     chip('good', plural(clean, 'clean pass', 'clean passes')),
   ];
+}
+
+// Who started a run and when, as a person tells the runs apart: the board,
+// the queue, or a person by hand, and at what ref when it is not main. Its
+// name is kept for the tooltip.
+function startedLabel(run) {
+  const when = Number.isNaN(Date.parse(run.createdAt)) ? 'at a time its state does not hold' : time(run.createdAt);
+  return [`Started ${run.by ? `by the ${run.by}` : 'by hand'}, ${when}`, atRef(run)];
+}
+
+const latestChip = () => chip('accent', 'latest');
+
+// One line per run of the review, newest first, each with its own counts,
+// then how many runs are closed elsewhere, with no count of theirs.
+function reviewStrip() {
+  const { runs, elsewhere } = review.value;
+  return el('div', { class: 'run-lines' },
+    runs.map((run, i) => el('div', { class: 'review-strip', title: run.run }, el('span', {}, startedLabel(run)), i === 0 ? latestChip() : null, reviewChips(runCounts(run)))),
+    elsewhere.length === 0 ? null : el('p', { class: 'muted small' }, `+${plural(elsewhere.length, 'unreviewed run')} closed elsewhere`),
+  );
 }
 
 // Opens the full review, and brings it into view.
@@ -668,46 +696,80 @@ function openReview() {
   document.getElementById('review')?.scrollIntoView({ behavior: 'smooth' });
 }
 
-// The morning review in the column: one line, one click from the full review.
+// The morning review in the column: a line per run, one click from the full
+// review.
 function reviewNotice() {
   const counts = reviewCounts();
   let line;
   if (review.value === null) line = el('p', { class: review.error ? 'error small' : 'muted small' }, review.error ? `The review could not be read: ${review.error}` : 'Reading the review…');
-  else if (counts.runs === 0) line = el('p', { class: 'muted small' }, 'Nothing to review: every finished run\'s ledger change is on origin/main.');
+  else if (counts.runs === 0 && counts.elsewhere === 0) line = el('p', { class: 'muted small' }, 'Nothing to review: every finished run\'s ledger change is on origin/main.');
+  else if (counts.runs === 0) line = [el('p', { class: 'muted small' }, 'Nothing to review here.'), reviewStrip()];
   else {
     const open = el('button', { type: 'button' }, 'Open the review');
     open.addEventListener('click', openReview);
-    line = el('div', { class: 'review-strip' }, reviewChips(counts), open);
+    line = [reviewStrip(), el('div', { class: 'actions' }, open)];
   }
   return el('section', { class: 'zone' }, el('div', { class: 'eyebrow' }, 'Morning review'), line);
 }
 
-// The morning review: the unreviewed runs, folded to one line until the
-// person opens it, then each case that needs a look, open, each clean pass,
-// folded, and the steps that close it.
+// One run and its cases: its heading says who started it and when, with its
+// own counts, and the newest run of the review is marked latest.
+function runGroup(run, { latest = false, away = false } = {}) {
+  return el('div', {},
+    el('h3', { style: 'margin-top: 1rem', title: run.run }, startedLabel(run), latest ? [' ', latestChip()] : null),
+    el('div', { class: 'review-strip' }, reviewChips(runCounts(run))),
+    el('p', { class: 'muted small' }, 'Run ', el('code', {}, run.run), `, ${plural(run.cases.length, 'case')}: ${run.folder}`),
+    run.entries.map((entry) => reviewCase(entry, { away })),
+  );
+}
+
+// Whether the runs closed elsewhere are open, as the person left them: folded
+// until they open them.
+let elsewhereShown = false;
+
+// The unreviewed runs that ran their cases outside the queue's worktree, so
+// that their ledger change is where they ran: apart from the review, folded,
+// each with its cases, and how to close it.
+function elsewhereSection() {
+  const elsewhere = review.value?.elsewhere ?? [];
+  if (elsewhere.length === 0) return null;
+  const details = el('details', { class: 'card', 'data-keep': 'elsewhere-shown' },
+    el('summary', {}, el('strong', {}, 'Closed elsewhere'), `: ${plural(elsewhere.length, 'unreviewed run')}, no part of this review`),
+    el('p', { class: 'muted' }, "Each ran its cases outside the queue's worktree, so its ledger change is where it ran: close it there, with report --issue, a commit and a pull request. The review above neither holds nor counts it."),
+    elsewhere.map((run) => runGroup(run, { away: true })),
+  );
+  details.open = elsewhereShown;
+  details.addEventListener('toggle', () => {
+    elsewhereShown = details.open;
+  });
+  return details;
+}
+
+// The morning review: the unreviewed runs that close here, folded to a line
+// per run until the person opens it, then each run, newest first, with each
+// case of it that needs a look, open, then each clean pass, folded, and the
+// steps that close it. The runs closed elsewhere come after it, apart.
 function reviewSection() {
   const again = el('button', { type: 'button' }, 'Read the review again');
   again.addEventListener('click', () => readReview());
   const error = review.error ? el('p', { class: 'error' }, `The review could not be read: ${review.error}`) : null;
   if (review.value === null) return [error ?? el('p', { class: 'muted' }, 'Reading the review…'), el('div', { class: 'actions' }, again)];
-  const { main, runs, cases, fetchError } = review.value;
+  const { main, runs, elsewhere, fetchError } = review.value;
   const stale = fetchError ? el('p', { class: 'card notice' }, `Read against the origin/main this checkout fetched last, since origin could not be fetched: ${fetchError}`) : null;
   if (runs.length === 0) {
     // A run whose review merged can still be cleaned.
     const cleaning = (lastState?.closed ?? []).length === 0 ? [] : [el('h3', {}, STEP_TITLE_CLEAN), cleanList()];
-    return [error, stale, el('p', { class: 'muted' }, 'No unreviewed run in UAT_TARGET: every finished run\'s ledger change is on origin/main.'), el('div', { class: 'actions' }, again), cleaning];
+    const nothing = elsewhere.length === 0
+      ? 'No unreviewed run in UAT_TARGET: every finished run\'s ledger change is on origin/main.'
+      : 'Nothing to review here: every unreviewed run in UAT_TARGET ran its cases outside the queue\'s worktree, and is closed where it ran.';
+    return [error, stale, el('p', { class: 'muted' }, nothing), el('div', { class: 'actions' }, again), cleaning, elsewhereSection()];
   }
-  const look = cases.filter((entry) => entry.look.length > 0);
-  const clean = cases.filter((entry) => entry.look.length === 0);
   const details = el('details', { class: 'card', 'data-keep': 'review-shown' },
-    el('summary', {}, el('span', { class: 'review-strip' }, reviewChips(reviewCounts()), el('span', { class: 'muted' }, reviewShown ? 'Fold the review' : 'Open the full review'))),
-    el('p', { class: 'muted' }, `${plural(runs.length, 'unreviewed run')}, whose ledger change is not on origin/main at ${main.slice(0, 12)}:`),
-    el('ul', {}, runs.map((run) => el('li', {}, el('code', {}, run.run), atRef(run), `, ${plural(run.cases.length, 'case')}, started ${run.createdAt}${run.by ? ` by the ${run.by}` : ''}: ${run.folder}`))),
+    // Open, each run's heading says what its line in the strip says.
+    el('summary', {}, el('span', { class: 'muted' }, reviewShown ? 'Fold the review' : 'Open the full review'), reviewShown ? null : reviewStrip()),
+    el('p', { class: 'muted' }, `${plural(runs.length, 'unreviewed run closes', 'unreviewed runs close')} here, in one pull request, newest first: ${runs.length === 1 ? 'its ledger change is' : 'their ledger changes are'} not on origin/main at ${main.slice(0, 12)}.`),
     el('div', { class: 'actions' }, again),
-    el('h3', { style: 'margin-top: 1rem' }, look.length === 0 ? 'No case needs a look' : `${plural(look.length, 'case needs', 'cases need')} a look`),
-    look.map(reviewCase),
-    el('h3', { style: 'margin-top: 1rem' }, `${plural(clean.length, 'clean pass', 'clean passes')}: every assertion passed and no drift`),
-    clean.map(reviewCase),
+    runs.map((run, i) => runGroup(run, { latest: i === 0 })),
     closingSection(),
   );
   details.open = reviewShown;
@@ -716,7 +778,7 @@ function reviewSection() {
     reviewShown = details.open;
     paint();
   });
-  return [error, stale, details];
+  return [error, stale, details, elsewhereSection()];
 }
 
 // The steps that close the review, in their order, each with what it does.
@@ -821,16 +883,6 @@ function linkForm(plan) {
   });
 }
 
-// The unreviewed runs these steps leave out, which ran their cases outside
-// the queue's worktree and so are closed where they ran, as any step names them.
-function elsewhereNotice() {
-  const elsewhere = [...closing.plans.values()].find((read) => read.value)?.value.elsewhere ?? [];
-  if (elsewhere.length === 0) return null;
-  return el('p', { class: 'card notice' }, 'Not closed here: ',
-    elsewhere.map((run, i) => [i === 0 ? '' : ', ', el('code', {}, run.run)]),
-    ". Each ran its cases outside the queue's worktree, so its ledger change is where it ran: close it there, with report --issue, a commit and a pull request.");
-}
-
 // One step as the page last read it: done, its card, refused, or not reached.
 function stepItem(step, read, run) {
   if (!read) return el('p', { class: 'muted' }, 'Once the step before it is done.');
@@ -855,7 +907,6 @@ function closingSection() {
     el('h3', { style: 'margin-top: 1rem' }, 'Close the review'),
     el('p', { class: 'muted' }, 'Each step shows the commands it runs, which run only when you press its button. Nothing leaves this machine before that.'),
     el('div', { class: 'actions' }, again),
-    elsewhereNotice(),
     el('ol', {}, CLOSE_STEPS.map(([step, title]) => el('li', {}, el('strong', {}, title),
       step === 'clean' ? cleanList() : stepItem(step, closing.plans.get(step)),
     ))),
@@ -888,7 +939,7 @@ function render(state) {
     state.assisted.length === 0
       ? el('p', { class: 'muted' }, 'No assisted case is due.')
       : [el('p', { class: 'muted' }, 'In run order, grouped as batches are. Each runs only with a person, through /uat.'), state.assisted.map((run, i) => runCard(run, i, { batch: false }))],
-    sectionTitle('Morning review', counts.runs === 0 ? null : counts.look + counts.clean, 'review'),
+    sectionTitle('Morning review', counts.runs === 0 ? null : counts.runs, 'review'),
     reviewSection(),
     sectionTitle('Passed', passed),
     el('details', {}, el('summary', {}, `${plural(passed, 'case')} passed`),
