@@ -187,11 +187,14 @@ function messageText(entries, messageId) {
     .join('\n');
 }
 
+// An option as the person sees it: the preview only when it has one.
+const shapeOption = ({ label, description, preview }) => ({ label, description, ...(preview === undefined ? {} : { preview }) });
+
 const shapeQuestion = (q) => ({
   header: q.header,
   question: q.question,
   multiSelect: Boolean(q.multiSelect),
-  options: (q.options ?? []).map((o) => ({ label: o.label, description: o.description })),
+  options: (q.options ?? []).map(shapeOption),
 });
 
 // What needs the person now, leaving out the ids in `shown`.
@@ -264,7 +267,7 @@ function summarize(id, entries) {
       for (const block of content) {
         if (block.type !== 'tool_use') continue;
         if (block.name === 'AskUserQuestion') {
-          asked.push(block);
+          asked.push({ block, messageId: entry.message.id });
         } else {
           toolNames.set(block.id, block.name);
           toolCalls[block.name] = (toolCalls[block.name] ?? 0) + 1;
@@ -291,19 +294,23 @@ function summarize(id, entries) {
     else if (text && !text.startsWith('<')) userTurns.push(text);
   }
 
-  const questions = asked.flatMap((block) =>
-    block.input.questions.map((q) => {
+  // What the agent showed with a question is the text of the message that asks
+  // it, which ends in the tool call and so is no agent turn.
+  const questions = asked.flatMap(({ block, messageId }) => {
+    const shown = messageText(entries, messageId);
+    return block.input.questions.map((q) => {
       const answer = answers.get(block.id);
       return {
         header: q.header,
         question: q.question,
         multiSelect: Boolean(q.multiSelect),
-        options: (q.options ?? []).map((o) => o.label),
+        ...(shown.trim() ? { shownBefore: clipTurn(shown) } : {}),
+        options: (q.options ?? []).map(shapeOption),
         answer: answer?.values[q.question] ?? null,
         ...(answer?.rejected ? { rejected: true } : {}),
       };
-    }),
-  );
+    });
+  });
   const agentTurns = agentTurnIds.map((messageId) => clipTurn(messageText(entries, messageId)));
   return { session: id, command, questions, userTurns, toolCalls, toolErrors, agentTurns, lastAgentText };
 }

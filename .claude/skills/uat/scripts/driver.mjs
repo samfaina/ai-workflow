@@ -364,9 +364,12 @@ const limitResets = (reading) =>
 // answering hook's decisions in the turn come back with it: the `answers`
 // entries it used, and `stopped`, the reason, when it ended the step at a stop
 // point.
+// The stream of the step's case session in turn `turn`, counted from 1.
+const sessionLog = (step, turn) => join(step.stepDir, `session-${turn}.jsonl`);
+
 function sessionTurn(step, prompt, sessionId) {
   const number = step.turnsRun + 1;
-  const streamFile = join(step.stepDir, `session-${number}.jsonl`);
+  const streamFile = sessionLog(step, number);
   const args = [...sessionArgs(step), ...(sessionId ? ['--resume', sessionId] : [])];
   const result = claude(args, { cwd: step.workdir, input: prompt, env: step.env, stdoutFile: streamFile });
   step.turnsRun = number;
@@ -504,6 +507,7 @@ function gradePrompt(step, ended, checks, summary) {
   const hostLog = existsSync(step.hostLog) ? readFileSync(step.hostLog, 'utf8').trim() : '';
   const asks = existsSync(step.asksLog) ? readFileSync(step.asksLog, 'utf8').trim() : '';
   const replies = existsSync(step.repliesLog) ? readFileSync(step.repliesLog, 'utf8').trim() : '';
+  const sessionLogs = Array.from({ length: step.turnsRun }, (_, i) => sessionLog(step, i + 1)).filter((file) => existsSync(file));
   return [
     '# UAT judgement: grade\n',
     'You grade one step of an unattended run of a UAT case, by the rules below. Your working directory is the working copy the step ran in: read it with your tools when the evidence needs it. Reply with the grades file, one JSON object and nothing else.\n',
@@ -512,6 +516,10 @@ function gradePrompt(step, ended, checks, summary) {
     section('How the step ended', ended),
     section('Assertion results', asJson(checks)),
     section('Step summary (reader.mjs summary)', asJson(summary)),
+    section(
+      'Session logs',
+      `The case session's stream, one file per turn the driver started, which you may read with your tools: the full text of each message, where the summary clips a long one. Read them only for a detail the summary leaves out, by the rules above.\n\n${sessionLogs.length > 0 ? sessionLogs.map((file) => `- ${file}`).join('\n') : 'The session left no log.'}`,
+    ),
     section(
       'Permission host log',
       `Each permission prompt of the case session and the host's decision, graded by the rules above.\n\n${hostLog ? `\`\`\`\n${hostLog}\n\`\`\`` : 'No permission prompt reached the host.'}`,
@@ -539,7 +547,7 @@ function askDenials(step) {
   const denials = logged.filter((entry) => entry.decision === 'deny').map((entry) => ({ tool: 'AskUserQuestion', reason: entry.reason }));
   const known = new Set(logged.map((entry) => entry.tool_use_id));
   for (let turn = 1; turn <= step.turnsRun; turn += 1) {
-    const events = jsonLines(join(step.stepDir, `session-${turn}.jsonl`));
+    const events = jsonLines(sessionLog(step, turn));
     const blocks = events.filter((e) => e.type === 'user' && Array.isArray(e.message?.content)).flatMap((e) => e.message.content);
     const resultOf = (id) => blocks.find((block) => block.type === 'tool_result' && block.tool_use_id === id)?.content;
     for (const denial of events.findLast((e) => e.type === 'result')?.permission_denials ?? []) {

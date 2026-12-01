@@ -253,10 +253,11 @@ test('summary gives the command, the questions with answers, turns, tools, error
   assert.equal(status, 0);
   assert.equal(output.session, 's1');
   assert.equal(output.command, '/ai-workflow:aw-setup quick');
+  const options = (...labels) => labels.map((label) => ({ label, description: `${label} described` }));
   assert.deepEqual(output.questions, [
-    { header: 'Tracker', question: 'Tracker?', multiSelect: false, options: ['None', 'GitHub'], answer: 'None' },
-    { header: 'Access', question: 'Access?', multiSelect: false, options: ['draft', 'write'], answer: 'draft' },
-    { header: 'Still open', question: 'Still open?', multiSelect: false, options: ['A', 'B'], answer: null },
+    { header: 'Tracker', question: 'Tracker?', multiSelect: false, options: options('None', 'GitHub'), answer: 'None' },
+    { header: 'Access', question: 'Access?', multiSelect: false, options: options('draft', 'write'), answer: 'draft' },
+    { header: 'Still open', question: 'Still open?', multiSelect: false, options: options('A', 'B'), answer: null },
   ]);
   assert.deepEqual(output.userTurns, ['Looks good, but one more thing']);
   assert.deepEqual(output.toolCalls, { Bash: 2, Read: 1 });
@@ -276,6 +277,49 @@ test('summary keeps the start and the end of a long turn, where a report puts it
   assert.ok(turn.endsWith('**Next:** `/aw-build`'), turn.slice(-40));
   assert.match(turn, /\[… \d+ characters cut: the full turn is in the session log …\]/);
   assert.ok(turn.length < report.length);
+});
+
+test('summary gives what the agent showed in the message that asks, and each option\'s description and preview', (t) => {
+  const step = makeStep(t);
+  const shown = 'This is what I would write:\n\n```markdown\n# Tracker: local markdown\n```';
+  const tracker = {
+    header: 'Tracker',
+    question: 'Write it as shown?',
+    multiSelect: false,
+    options: [
+      { label: 'Yes', description: 'Writes the adapter', preview: '+ ### Tracker\n+ local markdown' },
+      { label: 'No', description: 'Leaves it as it is' },
+    ],
+  };
+  step.writeSession('s1', lines(log.command('aw-wayfinder'), log.text('msg-q1', shown), log.ask('q1', [tracker]), log.answer('q1', { 'Write it as shown?': 'Yes' }), log.endTurn('m1', 'Done')));
+
+  const { output } = reader(step, 'summary', '--step', step.stepDir);
+
+  assert.deepEqual(output.questions, [
+    {
+      header: 'Tracker',
+      question: 'Write it as shown?',
+      multiSelect: false,
+      shownBefore: shown,
+      options: [
+        { label: 'Yes', description: 'Writes the adapter', preview: '+ ### Tracker\n+ local markdown' },
+        { label: 'No', description: 'Leaves it as it is' },
+      ],
+      answer: 'Yes',
+    },
+  ]);
+});
+
+test('summary clips what the agent showed before a question as it clips a turn', (t) => {
+  const step = makeStep(t);
+  const shown = `**Adapter:**\n${'x'.repeat(5000)}\n**Shall I write it?**`;
+  step.writeSession('s1', lines(log.command('aw-wayfinder'), log.text('msg-q1', shown), log.ask('q1', [question('Tracker')])));
+
+  const [{ shownBefore }] = reader(step, 'summary', '--step', step.stepDir).output.questions;
+
+  assert.ok(shownBefore.startsWith('**Adapter:**'), shownBefore.slice(0, 40));
+  assert.ok(shownBefore.endsWith('**Shall I write it?**'), shownBefore.slice(-40));
+  assert.match(shownBefore, /\[… \d+ characters cut: the full turn is in the session log …\]/);
 });
 
 test('summary leaves subagent work out', (t) => {

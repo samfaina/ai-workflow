@@ -5,7 +5,7 @@ How to grade one step of a **UAT case** once it is over, and the grades file tha
 ## What you get
 
 - **The assertion results** from `run.mjs check`: the case's deterministic `assertions`, checked at the end of the step, and those of each turn that has its own, checked when that turn ended.
-- **The step summary** from `reader.mjs summary`: what the case session asked, answered and did.
+- **The step summary** from `reader.mjs summary`: what the case session asked, answered and did. Each question carries, in `shownBefore`, what the agent wrote in the message that asks it, and each option its description and preview.
 - **The working copy** the step ran in.
 - **The session log**, for a detail the summary leaves out.
 - **The case's `judge` criteria**: each `{ "judge": criterion }` in its `assertions`.

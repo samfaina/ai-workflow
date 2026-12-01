@@ -63,6 +63,9 @@ export const log = {
     base('assistant', at, { message: { id: `msg-${id}`, role: 'assistant', stop_reason: 'tool_use', content: [{ type: 'tool_use', id, name, input }] } }),
   toolResult: (id, content, isError = false, at) =>
     base('user', at, { message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content, is_error: isError }] } }),
+  // A message's text that a tool call follows: Claude Code logs each content
+  // block of one message as an entry of its own, sharing the message id.
+  text: (messageId, text, at) => base('assistant', at, { message: { id: messageId, role: 'assistant', stop_reason: null, content: [{ type: 'text', text }] } }),
   endTurn: (messageId, text, at, extra) =>
     base('assistant', at, { message: { id: messageId, role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text }] }, ...extra }),
   housekeeping: () => ({ type: 'last-prompt', leafUuid: 'x', sessionId: 's' }),

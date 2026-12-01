@@ -16,7 +16,9 @@
 //   seconds, and `status` is `rejected` when the turn hit the limit. Each tool
 //   call it makes is first
 //   put to the permission host, over MCP, as Claude Code does for a tool that
-//   would prompt, and runs only when the host allows it.
+//   would prompt, and runs only when the host allows it. A tool with `text` is
+//   called in a message that says that text first: the log holds the text and
+//   the call as two entries of one message id, as Claude Code logs them.
 // - A case session also takes `--settings`, whose hooks it runs as Claude Code
 //   2.1.329 did in the #165 probe. Each `SessionStart` hook runs before the
 //   init event. Before a tool call goes to the permission host, each
@@ -48,8 +50,8 @@
 //   `# UAT liveness check`, the fake waits after init as a model call would,
 //   and takes no turn.
 // - A judgement call is `claude -p` with the prompt on stdin, `--model` and
-//   `--output-format json`. It prints one `result` event whose `result` is the
-//   judgement's text.
+//   `--output-format json`, and may take `--tools` and `--add-dir`. It prints
+//   one `result` event whose `result` is the judgement's text.
 //
 // FAKE_CLAUDE names the script, a JSON file:
 //
@@ -84,7 +86,7 @@ import { createInterface } from 'node:readline';
 
 import { now } from '../.claude/skills/uat/scripts/clock.mjs';
 
-const VALUED = new Set(['--plugin-dir', '--settings', '--mcp-config', '--permission-prompts', '--permission-prompt-tool', '--output-format', '--resume', '--model', '--tools']);
+const VALUED = new Set(['--plugin-dir', '--settings', '--mcp-config', '--permission-prompts', '--permission-prompt-tool', '--output-format', '--resume', '--model', '--tools', '--add-dir']);
 const BARE = new Set(['-p', '--verbose', '--no-session-persistence']);
 
 function fail(message) {
@@ -202,6 +204,7 @@ let stopped = null;
 for (const [index, tool] of (turn.tools ?? []).entries()) {
   const input = JSON.parse(JSON.stringify(tool.input).replaceAll('{{CWD}}', cwd.replaceAll('\\', '\\\\')));
   const id = `toolu_${index}_${randomUUID().slice(0, 8)}`;
+  if (tool.text !== undefined) record('assistant', { id: `msg_${id}`, role: 'assistant', stop_reason: null, content: [{ type: 'text', text: tool.text }] });
   record('assistant', { id: `msg_${id}`, role: 'assistant', stop_reason: 'tool_use', content: [{ type: 'tool_use', id, name: tool.name, input }] });
   const hooked = await preToolUse(tool.name, input, id, tool.hookFails === true);
   if (hooked.stop !== undefined) {
