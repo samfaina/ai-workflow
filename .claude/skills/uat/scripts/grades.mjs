@@ -1,0 +1,33 @@
+// The checks a step's grades pass before they count: `record` applies them to
+// the grades it saves, and `regrade` to the grades it reports, so that a
+// regrade is a grade record would have taken.
+
+import { Refused } from './refused.mjs';
+
+const VERDICTS = ['Pass', 'Fail', 'Not proven'];
+export const SKIPPED = 'Not run'; // the verdict skip records
+
+// Refuses grades that name no verdict or line, leave a `judge` criterion
+// ungraded or without evidence, or give a Pass that a failed assertion, an
+// unchecked turn or a criterion not passed rules out.
+export function validateGrades(grades, uatCase, assertionResults, checks) {
+  if (!VERDICTS.includes(grades.verdict)) throw new Refused(`verdict must be one of ${VERDICTS.join(', ')}`);
+  if (!grades.line) throw new Refused('grades need a line: what was checked, in one sentence');
+  const judged = new Map((grades.judge ?? []).map((g) => [g.criterion, g]));
+  for (const { judge } of (uatCase.assertions ?? []).filter((a) => a.judge)) {
+    const grade = judged.get(judge);
+    if (!grade) throw new Refused(`judge criterion not graded: ${judge}`);
+    if (!grade.evidence) throw new Refused(`no evidence for criterion: ${judge}`);
+  }
+  if (grades.verdict !== 'Pass') return;
+  (uatCase.turns ?? []).forEach((turn, index) => {
+    if (turn.assertions && !checks.turns[index + 1]) throw new Refused(`cannot be Pass: turn ${index + 1} was never checked`);
+  });
+  const failed = assertionResults.filter((r) => !r.ok).map((r) => r.name);
+  if (failed.length > 0) throw new Refused(`cannot be Pass: failed assertions: ${failed.join(', ')}`);
+  const unproven = (grades.judge ?? []).filter((g) => g.result !== 'pass').map((g) => g.criterion);
+  if (unproven.length > 0) throw new Refused(`cannot be Pass: criteria not passed: ${unproven.join('; ')}`);
+}
+
+// Every assertion result of a step's checks.json: each turn's, then the final.
+export const assertionResultsOf = (checks) => [...Object.values(checks.turns).flat(), ...checks.final];

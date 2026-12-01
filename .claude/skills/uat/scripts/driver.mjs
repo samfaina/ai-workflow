@@ -58,7 +58,7 @@ import { callsOf } from './shell-commands.mjs';
 
 const scriptsDir = dirname(fileURLToPath(import.meta.url));
 const skillDir = join(scriptsDir, '..');
-const kitRoot = join(skillDir, '..', '..', '..').replaceAll('\\', '/');
+export const kitRoot = join(skillDir, '..', '..', '..').replaceAll('\\', '/');
 const runScript = join(scriptsDir, 'run.mjs');
 const readerScript = join(scriptsDir, 'reader.mjs');
 const hostScript = join(scriptsDir, 'permission-host.mjs');
@@ -72,7 +72,7 @@ const ASKS_FILE = 'asks.jsonl';
 // The replies the driver sent to prose turns, one line per turn.
 const REPLIES_FILE = 'replies.jsonl';
 // How the step ended, as the grading call reads it.
-const ENDED_FILE = 'ended.txt';
+export const ENDED_FILE = 'ended.txt';
 // Long enough for the hook's judgement call and its one retry.
 const ASK_HOOK_TIMEOUT_S = 300;
 // The liveness check's SessionStart hook only writes a file.
@@ -366,6 +366,20 @@ const limitResets = (reading) =>
 // point.
 // The stream of the step's case session in turn `turn`, counted from 1.
 const sessionLog = (step, turn) => join(step.stepDir, `session-${turn}.jsonl`);
+// The name of such a stream, with its turn.
+const SESSION_LOG = /^session-(\d+)\.jsonl$/;
+
+// How many turns of the case session the step folder holds a stream of: the
+// highest turn number among them, none when it holds none.
+export const turnsLogged = (stepDir) => Math.max(0, ...readdirSync(stepDir).map((name) => Number(name.match(SESSION_LOG)?.[1] ?? 0)));
+
+// The logs of a step folder that the grade reads, beside the session streams:
+// the permission host's, the answering hook's and the replies the driver sent.
+export const stepLogs = (stepDir) => ({
+  hostLog: join(stepDir, 'permissions.jsonl'),
+  asksLog: join(stepDir, ASKS_FILE),
+  repliesLog: join(stepDir, REPLIES_FILE),
+});
 
 function sessionTurn(step, prompt, sessionId) {
   const number = step.turnsRun + 1;
@@ -503,7 +517,10 @@ function acceptReply(step, text) {
   };
 }
 
-function gradePrompt(step, ended, checks, summary) {
+// `movedOn` names the later cases of the run that continued in the step's
+// working copy since the step ended, as a regrade finds them: the prompt says
+// that the working copy holds their changes too.
+function gradePrompt(step, ended, checks, summary, movedOn = []) {
   const hostLog = existsSync(step.hostLog) ? readFileSync(step.hostLog, 'utf8').trim() : '';
   const asks = existsSync(step.asksLog) ? readFileSync(step.asksLog, 'utf8').trim() : '';
   const replies = existsSync(step.repliesLog) ? readFileSync(step.repliesLog, 'utf8').trim() : '';
@@ -511,6 +528,14 @@ function gradePrompt(step, ended, checks, summary) {
   return [
     '# UAT judgement: grade\n',
     'You grade one step of an unattended run of a UAT case, by the rules below. Your working directory is the working copy the step ran in: read it with your tools when the evidence needs it. Reply with the grades file, one JSON object and nothing else.\n',
+    ...(movedOn.length > 0
+      ? [
+          section(
+            'The working copy has moved on',
+            `Since this step ended, later cases of the run continued in its working copy: ${movedOn.join(', ')}. It holds their changes as well as this step's, so a file or commit there is evidence for this step only when the session logs below show this step made it.`,
+          ),
+        ]
+      : []),
     section('Rules (GRADING.md)', readFileSync(join(skillDir, 'GRADING.md'), 'utf8')),
     section('The case', asJson(step.uatCase)),
     section('How the step ended', ended),
@@ -571,6 +596,19 @@ function denialRefusal(grades, denials) {
     return `the case session was denied ${listed}, and the grades hold no environment finding: ${rule}`;
   }
   return null;
+}
+
+// The grade judgement of a step that ended, by GRADING.md: the step's
+// `{ id, uatCase, stepDir, workdir, judgeModel, hostLog, asksLog, repliesLog,
+// turnsRun }`, how it ended and its checks.json. Grades with a denial the case
+// did not expect are refused as denialRefusal says, and the rest go to
+// `accept`, which returns why it refuses them, or null. Returns the grades
+// accepted. The UAT driver grades each step through it, and `regrade` a
+// finished one again, with the later cases that moved its working copy on.
+export function gradeStep(step, { ended, checks, accept, movedOn = [] }) {
+  const summary = readerMjs('summary', step.stepDir);
+  const denials = [...hostDenials(step.hostLog), ...askDenials(step)];
+  return judgement(step, 'grade', gradePrompt(step, ended, checks, summary, movedOn), (grades) => denialRefusal(grades, denials) ?? accept(grades));
 }
 
 // The session a `continues` case resumes: the one its earlier case picked.
@@ -734,11 +772,9 @@ function runStep(run, uatCase, brief) {
     stepDir,
     workdir,
     judgeModel,
-    hostLog: join(stepDir, 'permissions.jsonl'),
+    ...stepLogs(stepDir),
     mcpConfig: join(stepDir, 'permission-host.json'),
     settings: join(stepDir, 'settings.json'),
-    asksLog: join(stepDir, ASKS_FILE),
-    repliesLog: join(stepDir, REPLIES_FILE),
     asksSeen: 0,
     turnsRun: 0,
     turnsSent: 0,
@@ -789,12 +825,8 @@ function runStep(run, uatCase, brief) {
   writeFileSync(join(stepDir, ENDED_FILE), `${ended}\n`);
   runMjs('check', runDir);
   const checks = readJson(join(stepDir, 'checks.json'));
-  const summary = readerMjs('summary', stepDir);
   const gradesFile = join(stepDir, 'grades.json');
-  const denials = [...hostDenials(step.hostLog), ...askDenials(step)];
-  judgement(step, 'grade', gradePrompt(step, ended, checks, summary), (grades) => {
-    const refusal = denialRefusal(grades, denials);
-    if (refusal) return refusal;
+  const accept = (grades) => {
     writeJson(gradesFile, grades);
     try {
       runMjs('record', runDir, '--grades', gradesFile);
@@ -803,7 +835,8 @@ function runStep(run, uatCase, brief) {
       if (!(error instanceof Refused)) throw error;
       return error.message;
     }
-  });
+  };
+  gradeStep(step, { ended, checks, accept });
   runCleanup(uatCase, startedAt, { workdir, stepDir, env: step.env }, 'the result is recorded, so it goes on with the next case');
 }
 
@@ -865,10 +898,14 @@ function stopBefore(stopAt, runDir, state, id) {
 // next is done, then writes the report. Returns what auto prints. With --until
 // or --stop-file, it stops before a case once its cut-off has passed or a stop
 // request exists, and leaves the run under way, to be resumed.
+// The driver's calls to Claude Code spend the plan, never the API, so `what`,
+// started by `command`, refuses to make one while ANTHROPIC_API_KEY is set.
+export function requirePlan(what, command) {
+  if (process.env.ANTHROPIC_API_KEY) throw new Refused(`ANTHROPIC_API_KEY is set: ${what} spends the plan, never the API. Unset it and run ${command} again`);
+}
+
 export async function auto(options) {
-  if (process.env.ANTHROPIC_API_KEY) {
-    throw new Refused('ANTHROPIC_API_KEY is set: an unattended run spends the plan, never the API. Unset it and run auto again');
-  }
+  requirePlan('an unattended run', 'auto');
   requirePwsh();
   const thresholds = thresholdsOf(options);
   const stopAt = stopAtOf(options);
