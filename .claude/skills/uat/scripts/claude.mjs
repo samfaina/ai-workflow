@@ -71,12 +71,15 @@ function jsonIn(text) {
   }
 }
 
-// One judgement call for the step `{ id, workdir, judgeModel }`. `accept`
-// returns why a value is refused, or null. A refused value is asked again once,
-// with the refusal, and refused twice it stops with that refusal.
+// One judgement call for the step `{ id, workdir, stepDir, judgeModel }`.
+// `accept` returns why a value is refused, or null. A refused value is asked
+// again once, with the refusal, and refused twice it stops with that refusal.
+// Only the grade gets tools, to read the working copy and, in the step
+// folder, the session logs its prompt names.
 export function judgement(step, kind, prompt, accept) {
-  const tools = kind === 'grade' ? 'Read,Grep,Glob' : '';
-  const args = ['-p', '--model', step.judgeModel, '--output-format', 'json', '--no-session-persistence', '--tools', tools];
+  const grade = kind === 'grade';
+  const args = ['-p', '--model', step.judgeModel, '--output-format', 'json', '--no-session-persistence', '--tools', grade ? 'Read,Grep,Glob' : ''];
+  if (grade) args.push('--add-dir', step.stepDir);
   let ask = prompt;
   for (let attempt = 1; ; attempt += 1) {
     const result = claude(args, { cwd: step.workdir, input: ask });

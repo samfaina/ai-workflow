@@ -72,6 +72,8 @@ const answerFrom = (entry, message, reason) => ({ action: 'reply', message, ques
 const kindOf = (call) => call.prompt.match(/^# UAT judgement: (\w+)/)?.[1];
 const withoutResume = (args) => args.filter((arg, i) => arg !== '--resume' && args[i - 1] !== '--resume');
 const resumed = (call) => call.args[call.args.indexOf('--resume') + 1];
+// The value a call gave `flag`, or null when it did not give the flag.
+const valueOf = (call, flag) => (call.args.includes(flag) ? call.args[call.args.indexOf(flag) + 1] : null);
 
 test('a follow-up turn and a continues case resume the same session, with the flags passed again, and a turn\'s assertions are checked when it ends', (t) => {
   const run = makeRun(t, [
@@ -110,7 +112,6 @@ test('a follow-up turn and a continues case resume the same session, with the fl
   assert.equal(JSON.parse(readText(join(run.runDir, 'steps', 'b', 'step.json'))).session, session);
   assert.deepEqual(withoutResume(followUp.args), first.args);
   // The continued case logs its permission prompts, and answers its questions, in its own step folder.
-  const valueOf = (call, flag) => call.args[call.args.indexOf(flag) + 1];
   assert.equal(valueOf(continued, '--mcp-config'), join(run.runDir, 'steps', 'b', 'permission-host.json'));
   assert.equal(valueOf(continued, '--settings'), join(run.runDir, 'steps', 'b', 'settings.json'));
   const asFirst = (arg) => ({ [valueOf(continued, '--mcp-config')]: valueOf(first, '--mcp-config'), [valueOf(continued, '--settings')]: valueOf(first, '--settings') })[arg] ?? arg;
@@ -335,6 +336,23 @@ test('an ask judgement names each question by its index in the call, and one tha
   assert.match(first.prompt, /"index": 1,\s*"question": "Which branch prefix does the app use\?"/, 'the call lists each question with its index');
   assert.match(retry.prompt.slice(first.prompt.length), /was refused[\s\S]*"Which tracker does the app uses\?" is not the index of a question of this call, from 0 to 1/);
   assert.match(toolResults(run, 'a')[0].content, /"Which tracker does the app use\?"="GitLab", "Which branch prefix does the app use\?"="fix"/);
+});
+
+test('the grade call sees what the agent showed in the message that asks, and may read the step\'s session logs', (t) => {
+  const run = makeRun(t, [caseFile('a', { answers: setupAnswers.slice(0, 1), assertions: [{ judge: 'Showed the adapter before asking' }] })]);
+  const shown = 'This is the adapter I would write: one file per ticket in docs/tickets, never under docs/specs.';
+  const answer = { action: 'answer', answers: [{ question: 0, labels: ['GitLab'], entry: 0, reason: 'GitLab' }] };
+  const fake = fakeClaude(run, { turns: [{ tools: [{ ...askTool(tracker), text: shown }], text: 'Set up.' }], judgements: [{ ask: answer }, { grade: { ...pass(), judge: [{ criterion: 'Showed the adapter before asking', result: 'pass', evidence: `"${shown}"` }] } }] });
+
+  const result = auto(run, fake);
+  assert.equal(result.status, 0, result.report);
+
+  const stepDir = join(run.runDir, 'steps', 'a');
+  const [grade] = gradeCalls(fake);
+  assert.ok(grade.prompt.includes(shown), 'the summary holds the text shown with the question');
+  assert.ok(grade.prompt.includes(join(stepDir, 'session-1.jsonl')), 'the prompt names the session log');
+  assert.equal(valueOf(grade, '--add-dir'), stepDir, 'the grade call may read the step folder');
+  assert.equal(valueOf(askCalls(fake)[0], '--add-dir'), null, 'a judgement with no tools gets no folder');
 });
 
 test('a scripted AskUserQuestion with several questions, one of them multiSelect, is answered in one call with this run\'s labels, in the shape #165 recorded', (t) => {
