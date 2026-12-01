@@ -1,4 +1,4 @@
-// The order of the morning review, the cases of the unreviewed runs as the
+// The order of the morning review, the unreviewed runs and their cases as the
 // UAT board shows them. It is a pure function of the runs' results, so a
 // review is sorted the same way every time, and it reads no file: run.mjs
 // gathers each case from its run folder and gives it here.
@@ -13,9 +13,13 @@
 //                     can check (see cites)
 //
 // Every other case is a clean pass: every assertion passed and no drift, and
-// the review folds it away. The cases that need a look come first, by their
-// first reason in the order above, then the clean passes; within each, by when
-// their run started, then by the case's place in its run.
+// the review folds it away.
+//
+// The review is grouped by run, so no case sits beside another run's: the
+// newest run first, a run whose start cannot be read after the rest, and two
+// that started at the same moment in the order of their names. Within a run,
+// the cases that need a look come first, by their first reason in the order
+// above, then the clean passes; within each, by the case's place in its run.
 
 export const LOOK_REASONS = ['not-passed', 'drift', 'reset', 'uncited-evidence'];
 
@@ -57,12 +61,27 @@ const startOf = (run) => {
 };
 export const runOrder = (runs) => [...runs].sort((a, b) => compare(startOf(a), startOf(b)) || compare(a.run, b.run));
 
+// `runs` newest first, then each whose start cannot be read, and two that
+// started at the same moment in the order of their `run` names.
+const newest = (run) => -startOf(run);
+const unread = (run) => startOf(run) === Infinity;
+export const latestFirst = (runs) => [...runs].sort((a, b) => compare(unread(a), unread(b)) || compare(newest(a), newest(b)) || compare(a.run, b.run));
+
+// The cases of one run, each as run.mjs gathers it, with why it needs a look
+// (`look`, empty for a clean pass), sorted as above.
+function runCases(cases) {
+  const rank = ({ entry }) => (entry.look.length === 0 ? LOOK_REASONS.length : LOOK_REASONS.indexOf(entry.look[0]));
+  return cases
+    .map((entry, position) => ({ entry: { ...entry, look: lookOf(entry) }, position }))
+    .sort((a, b) => rank(a) - rank(b) || a.position - b.position)
+    .map(({ entry }) => entry);
+}
+
 // The review of `runs`, each { run, createdAt, cases } with its cases in run
 // order, each case as run.mjs gathers it, with its criteria marked cited or
-// not: every case of every run, with why it needs a look (`look`, empty for a
-// clean pass), sorted as above.
+// not: each run, newest first, with its `entries`, every case with why it
+// needs a look (`look`, empty for a clean pass), sorted as above, and its
+// `cases`, their ids in run order.
 export function morningReview(runs) {
-  const cases = runOrder(runs).flatMap((run, runIndex) => run.cases.map((entry, position) => ({ entry: { ...entry, look: lookOf(entry) }, runIndex, position })));
-  const rank = ({ entry }) => (entry.look.length === 0 ? LOOK_REASONS.length : LOOK_REASONS.indexOf(entry.look[0]));
-  return cases.sort((a, b) => rank(a) - rank(b) || a.runIndex - b.runIndex || a.position - b.position).map(({ entry }) => entry);
+  return latestFirst(runs).map(({ cases, ...run }) => ({ ...run, cases: cases.map((entry) => entry.case), entries: runCases(cases) }));
 }

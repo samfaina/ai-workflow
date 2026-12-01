@@ -936,9 +936,10 @@ function pauseOf(runDir, launched, running) {
 //                     the next queue runs it
 //   GET  /api/log     ?run=<run folder name>&from=<byte>: a run's log from there,
 //                     or with ?queue=yes instead of run, the queue's own log
-//   GET  /api/review  the morning review: every case of every unreviewed run,
-//                     sorted (review.mjs), against origin/main, fetched, or
-//                     the one fetched last when origin cannot be reached
+//   GET  /api/review  the morning review: each unreviewed run that closes on
+//                     the board with its cases, sorted (review.mjs), and apart
+//                     the ones closed elsewhere, against origin/main, fetched,
+//                     or the one fetched last when origin cannot be reached
 //   POST /api/close   { step, confirm?, links?, run? }: a step that closes the
 //                     review, from the batch issues to the pull request and
 //                     clean (closing.mjs), in two calls: what it would run,
@@ -1499,29 +1500,52 @@ function refuseUnreviewed(target, commit) {
 }
 
 // The morning review of the unreviewed runs in `target`, as the board serves
-// it: `main`, the commit of origin/main they are unreviewed against, each run
-// in the order the runs started, with who started it and at what ref as its
-// launch record names them (null for a run started by hand), and every case
-// of every run in the review's order (review.mjs). Each case holds what
-// review.md holds, its run's ref, and how many drift answers its run added and
-// how many times it was reset. `fetched` says whether origin was fetched for
-// it: when the fetch fails, the review is read against the origin/main this
+// it: `main`, the commit of origin/main they are unreviewed against, and in
+// `runs` each unreviewed run that closes on the board, as closesHere tells
+// them, in the review's order (review.mjs): newest first, with who started it
+// and at what ref as its launch record names them (null for a run started by
+// hand), its case ids in run order, and its `entries`, its cases in the
+// review's order. Each case holds what review.md holds, its run's ref, and how
+// many drift answers its run added and how many times it was reset. Every
+// other unreviewed run, which ran its cases outside the queue's worktree and
+// is closed where it ran, is in `elsewhere`, in the same shape and order, and
+// is no part of the review. `fetched` says whether origin was fetched for it:
+// when the fetch fails, the review is read against the origin/main this
 // checkout fetched last, and `fetchError` says why. With no UAT_TARGET, or no
 // run in it whose report has run, the review is empty, and origin is not
 // fetched.
 async function reviewUnreviewed(target) {
-  if (reportedRuns(target).length === 0) return { main: null, fetched: false, runs: [], cases: [] };
+  if (reportedRuns(target).length === 0) return { main: null, fetched: false, runs: [], elsewhere: [] };
   const fetchError = await fetchMainInBackground();
   const main = tryGit(kitRoot, ['rev-parse', '--verify', '-q', 'refs/remotes/origin/main^{commit}']);
   if (main === null) throw new Refused(`${fetchError ?? 'origin/main is not there'}, and this checkout holds no origin/main fetched before, so the review cannot tell which runs are unreviewed`);
-  const runs = runOrder(unreviewedRuns(target, ledgerAt(main)).map(({ folder }) => reviewRun(folder)).filter((run) => run !== null));
+  const runs = unreviewedRuns(target, ledgerAt(main)).map(({ folder }) => reviewRun(folder)).filter((run) => run !== null);
+  const queueCases = queueCasesDir(target);
+  const shown = (each) => morningReview(each).map(({ run, folder, createdAt, by, ref, cases, entries }) => ({ run, folder, createdAt, by, ref, cases, entries }));
   return {
     main,
     fetched: fetchError === null,
     ...(fetchError === null ? {} : { fetchError }),
-    runs: runs.map(({ run, folder, createdAt, by, ref, cases }) => ({ run, folder, createdAt, by, ref, cases: cases.map((entry) => entry.case) })),
-    cases: morningReview(runs),
+    runs: shown(runs.filter((run) => closesHere(run.casesDir, queueCases))),
+    elsewhere: shown(runs.filter((run) => !closesHere(run.casesDir, queueCases))),
   };
+}
+
+// The folder of the cases in the queue's worktree in `target`, or null when
+// `target` holds no queue's worktree.
+function queueCasesDir(target) {
+  const worktree = join(target, WORKTREE);
+  if (!existsSync(worktree) || !isQueueWorktree(worktree)) return null;
+  return join(worktree, relative(kitRoot, join(skillDir, 'cases')));
+}
+
+// Whether a run that ran the cases in `casesDir` closes on the board: it ran
+// them in the queue's worktree, whose cases are in `queueCases`, so its ledger
+// change and its drift are there. A run that ran its cases elsewhere, as one
+// conducted from another checkout does, wrote them there, and is closed there.
+function closesHere(casesDir, queueCases) {
+  return queueCases !== null && typeof casesDir === 'string' && existsSync(casesDir) && existsSync(queueCases)
+    && realpathSync.native(casesDir) === realpathSync.native(queueCases);
 }
 
 // The name of each run folder in `target` whose report has run, so that it
@@ -1579,7 +1603,7 @@ function reviewRun(folder) {
       resets: state.resets?.[id] ?? 0,
     };
   });
-  return { run, folder, createdAt: state.createdAt, by: launched?.by ?? null, ref, cases };
+  return { run, folder, createdAt: state.createdAt, by: launched?.by ?? null, ref, casesDir: state.casesDir, cases };
 }
 
 // The finished run in `folder` as closing reads it (closing.mjs): its
@@ -1647,7 +1671,7 @@ function closedRuns(target) {
 // ledger change and drift, with its branch and how to read its git and its
 // ledger. A run that ran its cases elsewhere, as one conducted from another
 // checkout does, wrote its ledger change there, so it is left out of the night
-// and named as `elsewhere`. `issues` are the open issues gh listed last, or
+// and named as `elsewhere`, as closesHere tells them for the review too. `issues` are the open issues gh listed last, or
 // null, and `tracking` the ones among them that track a batch, or null when
 // gh listed none. It is refused with no run to review in the worktree.
 function closingNight(target, issues) {
@@ -1657,11 +1681,10 @@ function closingNight(target, issues) {
   const folders = unreviewedRuns(target, ledgerAt(main)).map(({ folder }) => folder);
   if (folders.length === 0) throw new Refused(`no unreviewed run in ${target}, against origin/main at ${main}: there is no review to close`);
   const worktree = join(target, WORKTREE);
-  if (!existsSync(worktree) || !isQueueWorktree(worktree)) throw new Refused(`${worktree} is not the queue's worktree of ${kitRoot}, where the night's review is committed`);
-  const casesDir = join(worktree, relative(kitRoot, join(skillDir, 'cases')));
-  const sameDir = (a, b) => existsSync(a) && existsSync(b) && realpathSync.native(a) === realpathSync.native(b);
+  const casesDir = queueCasesDir(target);
+  if (casesDir === null) throw new Refused(`${worktree} is not the queue's worktree of ${kitRoot}, where the night's review is committed`);
   const runs = runOrder(folders.map((folder) => closingRun(folder, target)));
-  const inWorktree = runs.filter((run) => sameDir(run.casesDir, casesDir));
+  const inWorktree = runs.filter((run) => closesHere(run.casesDir, casesDir));
   const elsewhere = runs.filter((run) => !inWorktree.includes(run)).map(({ run, folder }) => ({ run, folder }));
   if (inWorktree.length === 0) {
     throw new Refused(`every unreviewed run in ${target} ran its cases outside the queue's worktree, so none of their ledger changes is in ${worktree}: close each where it ran, with report --issue, a commit and a pull request there`);
