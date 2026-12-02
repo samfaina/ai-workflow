@@ -496,11 +496,10 @@ function acceptReply(step, text) {
     if (!filled(value.message)) return 'a reply needs the message the person types';
     if (!Array.isArray(value.questions) || value.questions.length === 0) return '"questions" must list each question of the turn, with its answer';
     const left = step.unusedAnswers();
-    // An `answers` entry answers one question at most. A `turns` entry is the
-    // whole message sent for the turn, so it may answer every question of the
-    // round, but only one turns entry is sent.
+    // Only `answers` entries go in `seen`: a `turns` entry is the whole message
+    // sent for the turn, so it is held to being the only one named instead.
     const seen = new Set();
-    let sentTurn = null;
+    let namedTurn = null;
     for (const item of value.questions) {
       if (!filled(item?.question)) return 'each item of "questions" needs the question as the agent asked it';
       const name = `"${item.question}"`;
@@ -517,8 +516,8 @@ function acceptReply(step, text) {
         if (step.turnsSent >= turns.length) return 'every turn has been sent';
         const number = item.turn ?? step.turnsSent + 1;
         if (!(Number.isInteger(number) && number > step.turnsSent && number <= turns.length)) return `turn ${JSON.stringify(item.turn)} is not a turns entry left: those left are ${step.turnsSent + 1} to ${turns.length}`;
-        if (sentTurn !== null && sentTurn !== number) return `the reply names turns entries ${Math.min(sentTurn, number)} and ${Math.max(sentTurn, number)}, but one message is sent per turn: name the same turns entry for each question it answers`;
-        sentTurn = number;
+        if (namedTurn !== null && namedTurn !== number) return `the reply names turns entries ${Math.min(namedTurn, number)} and ${Math.max(namedTurn, number)}, but one message is sent per turn: name one turns entry, and answer a question it does not fit from an answers entry or the agent's recommendation`;
+        namedTurn = number;
         const checked = turns.slice(step.turnsSent, number - 1).findIndex((turn) => (turn.assertions ?? []).length > 0);
         if (checked !== -1) return `turn ${step.turnsSent + checked + 1} has checks of its own, so it is not skipped`;
         continue;
