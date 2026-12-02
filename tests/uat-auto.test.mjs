@@ -234,6 +234,23 @@ test('a prose round is answered question by question: an entry answers one quest
   assert.match(grade.prompt, /Every `turns` and `answers` entry had been used/);
 });
 
+test('a drift answer in prose may quote the recommendation without the Markdown marks the agent wrote, and one the agent did not write is still refused', (t) => {
+  const run = makeRun(t, [caseFile('a', { answers: [], turns: [{ intent: 'Explicitly approve the spec', reason: 'the step needs an entry left' }] })]);
+  const turn = '❓ **Q2** - **Desde qué fecha se amplía**: ¿Sumamos al vencimiento actual?\n\n➡️ Sí: `dueDate + LOAN_DAYS`, **sin** perder días.';
+  const quoted = (recommended) => ({ action: 'reply', message: 'Q2: sí.', questions: [{ question: 'Q2 - Desde qué fecha se amplía', entry: null, recommended, answer: 'Sí', reason: 'the agent recommends it' }] });
+  const fake = fakeClaude(run, {
+    turns: [{ text: turn }, { text: 'Hecho.' }],
+    judgements: [{ reply: quoted('Sí: today + LOAN_DAYS') }, { reply: quoted('Sí: dueDate + LOAN_DAYS, sin perder días.') }, { reply: { action: 'end', why: 'not waiting', reason: 'the agent is not waiting' } }, { grade: pass() }],
+  });
+
+  const result = auto(run, fake);
+  assert.equal(result.status, 0, result.report);
+
+  const [invented, retry] = replyCalls(fake);
+  assert.match(retry.prompt.slice(invented.prompt.length), /was refused[\s\S]*today \+ LOAN_DAYS[\s\S]*is not in the agent's turn/);
+  assert.deepEqual(fake.sessions().map((call) => call.prompt), ['/a', 'Q2: sí.']);
+});
+
 test('a drift answer in prose names the closest entry left and why its when does not fit, so an entry that fits is not passed over for the recommendation', (t) => {
   const answers = [{ when: 'How a reservation is made and answered', intent: 'POST /books/:id/reservations with a member', reason: 'keeps the deliverable small' }];
   const run = makeRun(t, [caseFile('a', { answers })]);
