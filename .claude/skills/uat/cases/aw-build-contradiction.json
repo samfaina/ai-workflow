@@ -7,6 +7,11 @@
   "from": {
     "case": "aw-slices"
   },
+  "setup": [
+    {
+      "commit": "Commit the approved spec, its tickets and the glossary"
+    }
+  ],
   "shell": [
     "npm ci"
   ],

@@ -289,6 +289,13 @@ test('with a GitHub tracker, aw-wayfinder ends on a clean tree, the glossary com
   }
 });
 
+test("aw-build-contradiction commits what aw-spec and aw-slices left uncommitted, so its clean-tree check sees only the agent's changes", () => {
+  const c = byId.get('aw-build-contradiction');
+  assert.equal(c.from.case, 'aw-slices');
+  assert.ok(c.setup?.at(-1)?.commit, "aw-slices leaves the spec uncommitted, and the clean-tree check must see only the agent's changes");
+  assert.equal(assertionNamed(c, 'working tree unchanged')?.stdout, '^$');
+});
+
 test('every #55 case that installs dependencies from a ref starts where npm audit is clean', () => {
   const installs = cases.filter((c) => c.source.startsWith('#55') && c.from?.ref && c.shell.includes('npm ci'));
   assert.ok(installs.length > 0);
