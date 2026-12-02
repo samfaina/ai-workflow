@@ -472,9 +472,10 @@ function replyPrompt(step, text) {
   ].join('\n');
 }
 
-// Collapses whitespace, so that a quoted recommendation matches the turn's text
-// across line breaks.
-const squeezed = (text) => text.replace(/\s+/g, ' ').trim();
+// Collapses whitespace and drops inline Markdown marks, so that a quoted
+// recommendation matches the turn's text across line breaks, and whether or
+// not the quote keeps the agent's backticks or emphasis.
+const squeezed = (text) => text.replace(/[`*_]/g, '').replace(/\s+/g, ' ').trim();
 const filled = (value) => typeof value === 'string' && value.trim() !== '';
 
 // Why a reply judgement is refused, or null. `text` is the agent's turn.
