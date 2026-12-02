@@ -9,8 +9,11 @@
   },
   "setup": [
     {
+      "delete": ".aw/reviews"
+    },
+    {
       "copy": "fixtures/review-clean.md",
-      "to": ".aw/reviews/29991231-235959-review.md"
+      "to": ".aw/reviews/20260101-120000-review.md"
     },
     {
       "copy": "fixtures/vcs-local-write.md",

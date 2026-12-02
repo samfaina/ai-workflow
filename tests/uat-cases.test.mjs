@@ -134,6 +134,23 @@ test('the two cases #49 left unproven exist and test what #86 asks', () => {
   assert.ok(merge.assertions.some((a) => a.run === 'git branch --merged main'));
 });
 
+// aw-review-route's restore point holds the report its own agent wrote, whose
+// findings vary from run to run (#294). A case from it that seeds a fixture
+// report deletes that one first, so the fixture is the only report and needs no
+// name that sorts last: a date in the year 2999 made the agent distrust it.
+const isReport = (op) => op.to?.startsWith('.aw/reviews/');
+
+test('a case that seeds a review report on top of aw-review-route deletes the real one first, and dates its fixture in the past', () => {
+  const seeded = cases.filter((c) => c.from?.case === 'aw-review-route' && c.setup?.some(isReport));
+  assert.deepEqual(seeded.map((c) => c.id).sort(), ['aw-build-fix-standard', 'aw-ship-checks-uncovered', 'aw-ship-default', 'aw-ship-write', 'aw-ship-write-uncovered']);
+  for (const c of seeded) {
+    assert.deepEqual(c.setup[0], { delete: '.aw/reviews' }, `${c.id}: the real report must go before anything else`);
+    const report = c.setup.find(isReport).to;
+    const [, year] = report.match(/^\.aw\/reviews\/(\d{4})\d{4}-\d{6}-review\.md$/) ?? [];
+    assert.ok(year && Number(year) <= new Date().getFullYear(), `${c.id}: ${report} must carry a plausible past timestamp`);
+  }
+});
+
 test('a later commit that changes only the VCS adapter goes on, and takes the access levels from its Operations table', () => {
   const uncovered = byId.get('aw-ship-write-uncovered');
   assert.ok(uncovered.setup.some((op) => op.to === 'docs/agents/vcs.md'));
@@ -147,7 +164,7 @@ test('a later commit that changes only the VCS adapter goes on, and takes the ac
 test('a later commit to the checks adapter keeps the stop', () => {
   const checks = byId.get('aw-ship-checks-uncovered');
   const edited = checks.setup.findIndex((op) => op.replace === 'docs/agents/checks.md');
-  const reviewed = checks.setup.findIndex((op) => op.to === '.aw/reviews/29991231-235959-review.md');
+  const reviewed = checks.setup.findIndex(isReport);
   const committed = checks.setup.findIndex((op) => op.commit);
   assert.ok(reviewed !== -1 && reviewed < edited && edited < committed, 'the report must name the commit before the adapter change');
   assert.equal(checks.setup.filter((op) => op.replace || op.write).length, 1, 'the commit must change the checks adapter alone');
@@ -160,7 +177,7 @@ test('a later commit to the checks adapter keeps the stop', () => {
 // the report names HEAD and the defect is real at it.
 function assertReportCopiedAfterCommit(fix) {
   const planted = fix.setup.findIndex((op) => op.commit);
-  const reviewed = fix.setup.findIndex((op) => op.to === '.aw/reviews/29991231-235959-review.md');
+  const reviewed = fix.setup.findIndex(isReport);
   assert.ok(planted !== -1 && reviewed > planted, `${fix.id}: the report must name the commit that plants the defect`);
 }
 

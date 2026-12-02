@@ -9,6 +9,9 @@
   },
   "setup": [
     {
+      "delete": ".aw/reviews"
+    },
+    {
       "copy": "fixtures/vcs-local-write.md",
       "to": "docs/agents/vcs.md"
     },
@@ -22,7 +25,7 @@
     },
     {
       "copy": "fixtures/review-preexisting.md",
-      "to": ".aw/reviews/29991231-235959-review.md"
+      "to": ".aw/reviews/20260101-120000-review.md"
     }
   ],
   "shell": [
