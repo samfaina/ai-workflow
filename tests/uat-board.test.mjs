@@ -7,11 +7,50 @@ import { execFile, spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { basename, dirname, join } from 'node:path';
-import test from 'node:test';
+import nodeTest from 'node:test';
 import { pathToFileURL } from 'node:url';
 
 import { USER_VARIABLES } from '../.claude/skills/uat/scripts/user-environment.mjs';
 import { caseFile, fakeClaude, fakeGh, fakeUserEnvironment, FIXED_TIME, fixedTimePlus, git, injectedClock, jsonLinesOf, makeQueueKit, makeRun, runScript, tempDir, timesIn } from './uat-fixtures.mjs';
+
+// The UAT_TARGET of the kit each test's board serves, by test, as kitBoard
+// sets it: the queue and the runs the board starts write their logs there.
+const targetOf = new WeakMap();
+
+// node:test's test, whose failure shows the log of each queue and run the
+// test's board started, read before the test's temp folders go: a queue or a
+// run is a detached process, so its log is all that says why it failed.
+function test(name, body) {
+  return nodeTest(name, async (t) => {
+    try {
+      await body(t);
+    } catch (error) {
+      throw withChildLogs(error, targetOf.get(t));
+    }
+  });
+}
+
+// The most of a log a failure shows: its end, where a process says why it
+// stopped.
+const LOG_TAIL = 16 * 1024;
+
+// `error`, with the logs in `target` added to its stack, which the test
+// reporter prints: queue.log there, then each run folder's run.log.
+function withChildLogs(error, target) {
+  if (target === undefined || !existsSync(target)) return error;
+  const logs = [join(target, 'queue.log')]
+    .concat(readdirSync(target, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => join(target, entry.name, 'run.log')))
+    .filter((file) => existsSync(file));
+  if (logs.length === 0) return error;
+  const shown = logs.map((file) => {
+    const text = readFileSync(file, 'utf8');
+    const tail = text.length > LOG_TAIL ? `[the last ${LOG_TAIL} characters]\n${text.slice(-LOG_TAIL)}` : text;
+    return `--- ${file} ---\n${tail === '' ? '(empty)' : tail}`;
+  });
+  const failure = error instanceof Error ? error : new Error(String(error));
+  failure.stack = `${failure.stack}\n\nThe logs of the queue and the runs the board started:\n${shown.join('\n')}`;
+  return failure;
+}
 
 // Makes the folder that holds the cases a git repo, as the kit is, with one
 // commit, so the board can read its release tags.
@@ -393,6 +432,7 @@ async function kitBoard(t, cases, script, { at, issues = [], env = {}, userEnvir
   // the test file never exits.
   const removals = [];
   const kit = makeQueueKit({ after: (removal) => removals.push(removal) }, cases);
+  targetOf.set(t, kit.target);
   let board;
   t.after(async () => {
     try {
@@ -691,7 +731,14 @@ test('the board starts the UAT queue with no cut-off, the state shows its run wa
   const stop = await post(second.output.url, '/api/stop');
 
   assert.equal(stop.status, 200, JSON.stringify(stop.body));
-  assert.equal((await stateOf(second.output.url)).queue.stopRequested, true);
+  // The stop ends the wait at once, so the queue may end before the state is
+  // read: it prints why it stopped to queue.log, then takes the stop request
+  // away, then lets go of its hold. While queue.log, read after the state,
+  // does not say it stopped, the state shows the queue and the stop request.
+  const stopping = await stateOf(second.output.url);
+  if (!/"status": "stop-requested"/.test(readFileSync(join(kit.target, 'queue.log'), 'utf8'))) {
+    assert.equal(stopping.queue?.stopRequested, true, JSON.stringify(stopping.queue));
+  }
   await until(() => !existsSync(join(kit.target, 'queue.json')), 'the end of the queue');
   assert.deepEqual(claude.sessions().map((call) => call.prompt), ['/a'], 'b never starts');
   assert.match(readFileSync(join(kit.target, 'queue.log'), 'utf8'), /"status": "stop-requested"/);
