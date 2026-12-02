@@ -13,6 +13,60 @@ import { pathToFileURL } from 'node:url';
 import { USER_VARIABLES } from '../.claude/skills/uat/scripts/user-environment.mjs';
 import { caseFile, fakeClaude, fakeGh, fakeUserEnvironment, FIXED_TIME, fixedTimePlus, git, injectedClock, jsonLinesOf, makeQueueKit, makeRun, runScript, tempDir, timesIn } from './uat-fixtures.mjs';
 
+// The UAT_TARGET of the kit each test's board serves, by test, as kitBoard
+// sets it: the queue and the runs the board starts write their logs there.
+const targetOf = new WeakMap();
+
+// The body of a test whose board starts a queue or a run, as `body`, whose
+// failure shows the log of each one, read before the test's temp folders go:
+// a queue or a run is a detached process, so its log is all that says why it
+// failed.
+function showingChildLogs(body) {
+  return async (t) => {
+    try {
+      await body(t);
+    } catch (error) {
+      throw withChildLogs(error, targetOf.get(t));
+    }
+  };
+}
+
+// The most of a log a failure shows: its end, where a process says why it
+// stopped.
+const LOG_TAIL = 16 * 1024;
+
+// `error`, with the logs in `target` added to its stack, which the test
+// reporter prints: queue.log there, then each run folder's run.log. A log
+// that cannot be read says so in its place, and never hides `error`.
+function withChildLogs(error, target) {
+  let shown;
+  try {
+    if (target === undefined || !existsSync(target)) return error;
+    const logs = [join(target, 'queue.log')]
+      .concat(readdirSync(target, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => join(target, entry.name, 'run.log')))
+      .filter((file) => existsSync(file));
+    if (logs.length === 0) return error;
+    shown = logs.map((file) => `--- ${file} ---\n${logTail(file)}`).join('\n');
+  } catch (unread) {
+    shown = `(the logs in ${target} could not be listed: ${unread.message})`;
+  }
+  const failure = error instanceof Error ? error : new Error(String(error));
+  failure.stack = `${failure.stack}\n\nThe logs of the queue and the runs the board started:\n${shown}`;
+  return failure;
+}
+
+// The end of the log `file`, at most LOG_TAIL characters, or why it could
+// not be read.
+function logTail(file) {
+  try {
+    const text = readFileSync(file, 'utf8');
+    if (text === '') return '(empty)';
+    return text.length > LOG_TAIL ? `[the last ${LOG_TAIL} characters]\n${text.slice(-LOG_TAIL)}` : text;
+  } catch (unread) {
+    return `(could not be read: ${unread.message})`;
+  }
+}
+
 // Makes the folder that holds the cases a git repo, as the kit is, with one
 // commit, so the board can read its release tags.
 function commitKit(run) {
@@ -393,6 +447,7 @@ async function kitBoard(t, cases, script, { at, issues = [], env = {}, userEnvir
   // the test file never exits.
   const removals = [];
   const kit = makeQueueKit({ after: (removal) => removals.push(removal) }, cases);
+  targetOf.set(t, kit.target);
   let board;
   t.after(async () => {
     try {
@@ -504,7 +559,7 @@ function stopBoard(board) {
   return withinBoardWait(exited, 'the board to exit once stopped');
 }
 
-test('a start launches one batch at main, as a detached unattended run in the queue\'s worktree with its log, and the run outlives the board', async (t) => {
+test('a start launches one batch at main, as a detached unattended run in the queue\'s worktree with its log, and the run outlives the board', showingChildLogs(async (t) => {
   const { kit, claude, url, board, held } = await kitBoard(t, [caseFile('a', { order: 1 }), caseFile('b', { order: 2, from: { case: 'a' } })], (hold) => ({
     turns: [{ text: 'Done a.', waitFor: hold }, { text: 'Done b.' }],
     judgements: [{ grade: pass }, { grade: pass }],
@@ -533,7 +588,7 @@ test('a start launches one batch at main, as a detached unattended run in the qu
   assert.deepEqual(Object.values(readJson(join(folder, 'state.json')).results).map((result) => result.verdict), ['Pass', 'Pass']);
   assert.ok(existsSync(join(folder, 'summary.md')), 'the run finished with its report');
   assert.match(readFileSync(join(folder, 'run.log'), 'utf8'), /"status": "done"/);
-});
+}));
 
 // What the user environment holds beside the clone and UAT_TARGET, for a
 // board started before they were set: values no answer or log may hold.
@@ -549,7 +604,7 @@ function assertHoldsNoUserValue(texts) {
 // The thresholds and the token the case session of `call` started with.
 const userValuesOf = (call) => ({ UAT_MAX_FIVE_HOUR: call.env.UAT_MAX_FIVE_HOUR, UAT_MAX_WEEKLY: call.env.UAT_MAX_WEEKLY, UAT_GH_TOKEN: call.env.GH_TOKEN });
 
-test('a board started before the UAT variables were set reads them from the user environment, starts a batch, and the run gets them, though no answer or log holds them', async (t) => {
+test('a board started before the UAT variables were set reads them from the user environment, starts a batch, and the run gets them, though no answer or log holds them', showingChildLogs(async (t) => {
   const { claude, url } = await kitBoard(t, [caseFile('a', { order: 1 })], () => ({ turns: [{ text: 'Done a.' }], judgements: [{ grade: pass }] }), {
     userEnvironment: FROM_THE_USER_ENVIRONMENT,
   });
@@ -562,9 +617,9 @@ test('a board started before the UAT variables were set reads them from the user
   assert.equal(launched.exit, 0, runLog);
   assert.deepEqual(claude.sessions().map(userValuesOf), [FROM_THE_USER_ENVIRONMENT]);
   assertHoldsNoUserValue([JSON.stringify(started.body), JSON.stringify(await stateOf(url)), runLog]);
-});
+}));
 
-test('a board started before the UAT variables were set reads them from the user environment, starts the queue, and its runs get them, though no answer or log holds them', async (t) => {
+test('a board started before the UAT variables were set reads them from the user environment, starts the queue, and its runs get them, though no answer or log holds them', showingChildLogs(async (t) => {
   const { kit, claude, url } = await kitBoard(t, [caseFile('a', { order: 1 })], () => ({ turns: [{ text: 'Done a.' }], judgements: [{ grade: pass }] }), {
     userEnvironment: FROM_THE_USER_ENVIRONMENT,
   });
@@ -578,9 +633,9 @@ test('a board started before the UAT variables were set reads them from the user
   assert.deepEqual(claude.sessions().map(userValuesOf), [FROM_THE_USER_ENVIRONMENT]);
   const [folder] = readdirSync(kit.target).filter((name) => /^\d{8}-a$/.test(name));
   assertHoldsNoUserValue([JSON.stringify(started.body), JSON.stringify(await stateOf(url)), queueLog, readFileSync(join(kit.target, folder, 'run.log'), 'utf8')]);
-});
+}));
 
-test('a start at another ref runs the batch in the worktree brought to that ref, the state shows its ref, and a ref origin lacks is refused', async (t) => {
+test('a start at another ref runs the batch in the worktree brought to that ref, the state shows its ref, and a ref origin lacks is refused', showingChildLogs(async (t) => {
   const { kit, claude, url, held } = await kitBoard(t, [caseFile('a', { order: 1 })], (hold) => ({
     turns: [{ text: 'Done a.', waitFor: hold }],
     judgements: [{ grade: pass }],
@@ -619,9 +674,9 @@ test('a start at another ref runs the batch in the worktree brought to that ref,
   const log = await getJson(new URL(`/api/log?run=${encodeURIComponent(started.body.run)}`, url));
   assert.equal(log.status, 200, JSON.stringify(log.body));
   assert.match(log.body.text, /"status": "done"/);
-});
+}));
 
-test('while an unattended run is under way, a start of a batch or of the queue is refused, naming that run, and a stop with no queue under way is refused', async (t) => {
+test('while an unattended run is under way, a start of a batch or of the queue is refused, naming that run, and a stop with no queue under way is refused', showingChildLogs(async (t) => {
   const { kit, claude, url, held } = await kitBoard(t, [caseFile('a', { order: 1 }), caseFile('b', { order: 2 })], (hold) => ({
     turns: [{ text: 'Done a.', waitFor: hold }, { text: 'Done b.' }],
     judgements: [{ grade: pass }, { grade: pass }],
@@ -658,9 +713,9 @@ test('while an unattended run is under way, a start of a batch or of the queue i
   assert.equal(unpushed.status, 409, JSON.stringify(unpushed.body));
   assert.ok(unpushed.body.message.includes(`holds commit ${review}, which origin does not hold`), unpushed.body.message);
   assert.equal(git(worktree, 'rev-parse', 'HEAD'), review);
-});
+}));
 
-test('the board starts the UAT queue with no cut-off, the state shows its run waiting for the five-hour window and until when, and a stop ends it after the current case', async (t) => {
+test('the board starts the UAT queue with no cut-off, the state shows its run waiting for the five-hour window and until when, and a stop ends it after the current case', showingChildLogs(async (t) => {
   // Over the threshold of 90 the fakes set, for an hour of a fixed clock: the
   // run waits before b until the stop below ends the wait.
   const { kit, claude, url, board } = await kitBoard(
@@ -691,16 +746,23 @@ test('the board starts the UAT queue with no cut-off, the state shows its run wa
   const stop = await post(second.output.url, '/api/stop');
 
   assert.equal(stop.status, 200, JSON.stringify(stop.body));
-  assert.equal((await stateOf(second.output.url)).queue.stopRequested, true);
+  // The stop ends the wait at once, so the queue may end before the state is
+  // read: it prints why it stopped to queue.log, then takes the stop request
+  // away, then lets go of its hold. While queue.log, read after the state,
+  // does not say it stopped, the state shows the queue and the stop request.
+  const stopping = await stateOf(second.output.url);
+  if (!/"status": "stop-requested"/.test(readFileSync(join(kit.target, 'queue.log'), 'utf8'))) {
+    assert.equal(stopping.queue?.stopRequested, true, JSON.stringify(stopping.queue));
+  }
   await until(() => !existsSync(join(kit.target, 'queue.json')), 'the end of the queue');
   assert.deepEqual(claude.sessions().map((call) => call.prompt), ['/a'], 'b never starts');
   assert.match(readFileSync(join(kit.target, 'queue.log'), 'utf8'), /"status": "stop-requested"/);
   const after = await stateOf(second.output.url);
   assert.equal(after.queue, null);
   assert.deepEqual(after.runs.map(({ run, alive, waiting: wait }) => ({ run, alive, waiting: wait })), [{ run: waiting.run, alive: false, waiting: null }]);
-});
+}));
 
-test('a stop asked for as soon as the board started the queue is for that queue, and its own log says so', async (t) => {
+test('a stop asked for as soon as the board started the queue is for that queue, and its own log says so', showingChildLogs(async (t) => {
   const { kit, claude, url } = await kitBoard(t, [caseFile('a', { order: 1 })], () => ({ turns: [{ text: 'Done a.' }], judgements: [{ grade: pass }] }));
   // One left from an earlier queue stops none.
   writeFileSync(join(kit.target, 'stop-request.json'), '{}');
@@ -715,9 +777,9 @@ test('a stop asked for as soon as the board started the queue is for that queue,
   const log = await getJson(new URL('/api/log?queue=yes', url));
   assert.equal(log.status, 200, JSON.stringify(log.body));
   assert.match(log.body.text, /"status": "stop-requested"/);
-});
+}));
 
-test('the board answers that the queue started, with its pid, once queue.json names the queue', async (t) => {
+test('the board answers that the queue started, with its pid, once queue.json names the queue', showingChildLogs(async (t) => {
   const { kit, claude, url, held } = await kitBoard(t, [caseFile('a', { order: 1 })], (hold) => ({ turns: [{ text: 'Done a.', waitFor: hold }], judgements: [{ grade: pass }] }));
 
   const started = await post(url, '/api/queue');
@@ -729,9 +791,9 @@ test('the board answers that the queue started, with its pid, once queue.json na
   await until(() => claude.sessions().length === 1, 'the case session of a');
   writeFileSync(held, '');
   await until(() => !existsSync(join(kit.target, 'queue.json')), 'the end of the queue');
-});
+}));
 
-test('a second start while the board waits for the queue it started is refused, and leaves that queue its hold', async (t) => {
+test('a second start while the board waits for the queue it started is refused, and leaves that queue its hold', showingChildLogs(async (t) => {
   const { kit, claude, url, held } = await kitBoard(t, [caseFile('a', { order: 1 })], (hold) => ({ turns: [{ text: 'Done a.', waitFor: hold }], judgements: [{ grade: pass }] }));
 
   const answers = await Promise.all([post(url, '/api/queue'), post(url, '/api/queue'), post(url, '/api/start', { cases: 'a' })]);
@@ -745,9 +807,9 @@ test('a second start while the board waits for the queue it started is refused, 
   writeFileSync(held, '');
   await until(() => !existsSync(join(kit.target, 'queue.json')), 'the end of the queue');
   assert.deepEqual(claude.sessions().map((call) => call.prompt), ['/a']);
-});
+}));
 
-test('when the queue the board starts ends before it holds UAT_TARGET, the board says it did not start, names queue.log, and leaves no hold of its own', async (t) => {
+test('when the queue the board starts ends before it holds UAT_TARGET, the board says it did not start, names queue.log, and leaves no hold of its own', showingChildLogs(async (t) => {
   // Loaded into every node process the board starts: the queue's ends at once.
   const root = tempDir(t);
   const ends = join(root, 'queue-ends.mjs');
@@ -762,7 +824,7 @@ test('when the queue the board starts ends before it holds UAT_TARGET, the board
   const hold = join(kit.target, 'queue.json');
   assert.ok(!existsSync(hold) || readJson(hold).pid !== board.pid, 'no hold names the board');
   assert.equal((await stateOf(url)).queue, null);
-});
+}));
 
 // `run.mjs queue` from the kit checkout, as a process, in the board's
 // environment: its exit status, its JSON and all it printed.
@@ -786,7 +848,7 @@ const passedOverOf = (state) => Object.fromEntries([...state.batches, ...state.a
 // A repo's commit and every change in it, ignored files too.
 const repoState = (dir) => ({ head: git(dir, 'rev-parse', 'HEAD'), status: git(dir, 'status', '--porcelain', '--ignored') });
 
-test('the state marks each batch the queue passes over and why, a retry makes a failed one eligible without writing to the repo, and the queue then runs it', async (t) => {
+test('the state marks each batch the queue passes over and why, a retry makes a failed one eligible without writing to the repo, and the queue then runs it', showingChildLogs(async (t) => {
   const cases = [caseFile('a', { order: 1 }), caseFile('b', { order: 2 }), caseFile('c', { order: 3, assisted: 'it reads the terminal' })];
   const { kit, claude, url } = await kitBoard(t, cases, () => ({
     turns: [{ text: 'Done a.' }, { text: 'Done b.' }, { text: 'Done a again.' }],
@@ -821,9 +883,9 @@ test('the state marks each batch the queue passes over and why, a retry makes a 
   assert.equal(next.status, 0, next.report);
   assert.deepEqual(next.output.runs.map((run) => run.cases), [['a']]);
   assert.deepEqual(claude.sessions().map((call) => call.prompt), ['/a', '/b', '/a']);
-});
+}));
 
-test('the state shows a run stopped at the weekly threshold or on a rate-limit error, where, until when, and how it resumes', async (t) => {
+test('the state shows a run stopped at the weekly threshold or on a rate-limit error, where, until when, and how it resumes', showingChildLogs(async (t) => {
   // On a fixed clock: each run stops, so neither waits.
   const { url } = await kitBoard(
     t,
@@ -860,9 +922,9 @@ test('the state shows a run stopped at the weekly threshold or on a rate-limit e
   const times = timesIn(JSON.stringify(runs));
   assert.ok(times.length > 0, 'the state holds times');
   assert.deepEqual(times.filter((time) => !chosen.includes(time)), [], 'no time the test did not choose');
-});
+}));
 
-test('the log endpoint returns a run\'s log from where the last read ended, as it grows', async (t) => {
+test('the log endpoint returns a run\'s log from where the last read ended, as it grows', showingChildLogs(async (t) => {
   // Over the threshold of 90 the fakes set, for an hour: the run waits before
   // b however long a's judgement takes, and the stop ends that wait.
   const { kit, url, claude } = await kitBoard(t, [caseFile('a', { order: 1 }), caseFile('b', { order: 2, from: { case: 'a' } })], () => ({
@@ -898,7 +960,7 @@ test('the log endpoint returns a run\'s log from where the last read ended, as i
     const refused = await getJson(new URL(`/api/log?run=${encodeURIComponent(run)}`, url));
     assert.equal(refused.status, 404, `${run}: ${JSON.stringify(refused.body)}`);
   }
-});
+}));
 
 // The morning review: finished runs in a kit's UAT_TARGET, made with the
 // kit's run.mjs as a conductor makes them, and the review the board serves.
@@ -971,7 +1033,7 @@ const reviewCases = [
   caseFile('skipped', { order: 7 }),
 ];
 
-test('the review holds each unreviewed run that closes here, newest first, each with first its cases that need a look and why, then its clean passes, with what review.md holds and the ref of a run not at main, and holds apart a run closed elsewhere', async (t) => {
+test('the review holds each unreviewed run that closes here, newest first, each with first its cases that need a look and why, then its clean passes, with what review.md holds and the ref of a run not at main, and holds apart a run closed elsewhere', showingChildLogs(async (t) => {
   const { kit, url } = await kitBoard(t, reviewCases, nothingToReplay);
   const { script } = queueWorktreeOf(kit);
   // The later run's folder, run-b, sorts after the earlier one's by name: the
@@ -1051,9 +1113,9 @@ test('the review holds each unreviewed run that closes here, newest first, each 
 
   assert.deepEqual((await reviewOf(url)).body, review.body, 'the same review every time');
   assert.deepEqual((await stateOf(url)).reported, ['run-a', 'run-b', 'run-c'], 'the state names each run whose report has run, for the page to read the review again when one is added');
-});
+}));
 
-test('a run whose ledger change is on origin/main, or whose report has not run, is not in the review, and with no finished run the review is empty', async (t) => {
+test('a run whose ledger change is on origin/main, or whose report has not run, is not in the review, and with no finished run the review is empty', showingChildLogs(async (t) => {
   const { kit, url } = await kitBoard(t, [caseFile('a', { order: 1 }), caseFile('b', { order: 2 })], nothingToReplay);
   assert.deepEqual((await reviewOf(url)).body, { main: null, fetched: false, runs: [], elsewhere: [] }, 'no run folder yet');
   const { worktree, script } = queueWorktreeOf(kit);
@@ -1074,9 +1136,9 @@ test('a run whose ledger change is on origin/main, or whose report has not run, 
   assert.deepEqual(review.body.runs.map((run) => run.run), ['second']);
   assert.deepEqual(review.body.runs[0].entries.map((each) => [each.run, each.case, each.look]), [['second', 'b', []]]);
   assert.deepEqual(review.body.elsewhere, []);
-});
+}));
 
-test('when origin cannot be fetched, the review is read against the origin/main fetched last, and says why', async (t) => {
+test('when origin cannot be fetched, the review is read against the origin/main fetched last, and says why', showingChildLogs(async (t) => {
   const { kit, url } = await kitBoard(t, [caseFile('a', { order: 1 })], nothingToReplay);
   await fixtureRun(kit, 'offline', [{ case: 'a', grades: passing('Done a.') }]);
   const fetchedLast = kit.originMain();
@@ -1092,7 +1154,7 @@ test('when origin cannot be fetched, the review is read against the origin/main 
   // apart, and the review is empty.
   assert.deepEqual(review.body.runs, []);
   assert.deepEqual(review.body.elsewhere.map((run) => run.run), ['offline']);
-});
+}));
 
 // Closing the morning review: the night's runs in the queue's worktree, and
 // the steps from the batch issues to the pull request, each in two calls.
@@ -1123,7 +1185,7 @@ async function closingNight(t) {
 // The parts of a step's commands that say what runs: where, what, and its input.
 const ran = (commands) => commands.map(({ cwd, argv, input }) => ({ cwd: realpathSync.native(cwd), argv, ...(input === undefined ? {} : { input }) }));
 
-test('the issue step returns its exact gh command and runs nothing, refuses a confirmation of another command, and once confirmed opens each batch\'s issue or links the open one', async (t) => {
+test('the issue step returns its exact gh command and runs nothing, refuses a confirmation of another command, and once confirmed opens each batch\'s issue or links the open one', showingChildLogs(async (t) => {
   const night = await closingNight(t);
   const { kit, url, worktree, runA, runB } = night;
   // Conducted from the kit checkout, so its ledger change is there, not in the worktree.
@@ -1164,7 +1226,7 @@ test('the issue step returns its exact gh command and runs nothing, refuses a co
   assert.equal(created[0].stdin, command.input);
   assert.deepEqual([readJson(join(runA, 'closing.json')).issue, readJson(join(runB, 'closing.json')).issue], [100, 7]);
   assert.equal((await close(url, { step: 'issue' })).body.status, 'done');
-});
+}));
 
 // Runs `step` in its two calls: what it would run, which must run nothing,
 // then the run of that, confirmed. Returns the first call's answer.
@@ -1181,7 +1243,7 @@ async function confirmStep(night, body) {
   return plan.body;
 }
 
-test('confirmed in order, the steps leave one commit of the ledger and drift of every unreviewed run, a pushed branch, and one pull request that closes or links each batch issue', async (t) => {
+test('confirmed in order, the steps leave one commit of the ledger and drift of every unreviewed run, a pushed branch, and one pull request that closes or links each batch issue', showingChildLogs(async (t) => {
   const night = await closingNight(t);
   const { kit, url, worktree, script, runA, runB, nameA } = night;
 
@@ -1236,9 +1298,9 @@ test('confirmed in order, the steps leave one commit of the ledger and drift of 
   assert.doesNotMatch(opened.stdin, /[A-Za-z]:\\|\/tmp\/|uat-/, 'and no path');
   for (const folder of [runA, runB]) assert.equal(readJson(join(folder, 'closing.json')).pr, 'https://github.com/uat/scratch/pull/101');
   assert.deepEqual(night.ghCalls().filter((call) => call.args[1] === 'create').map((call) => call.args.slice(0, 2).join(' ')), ['issue create', 'pr create'], 'one issue and one pull request');
-});
+}));
 
-test('clean, once the pull request is open, and still once it merged, names each case of the run that did not pass before it runs, and keeps the run\'s record', async (t) => {
+test('clean, once the pull request is open, and still once it merged, names each case of the run that did not pass before it runs, and keeps the run\'s record', showingChildLogs(async (t) => {
   const night = await closingNight(t);
   const { url, script, worktree, runA, runB, nameA } = night;
   const early = await close(url, { step: 'clean', run: 'run-b' });
@@ -1266,9 +1328,9 @@ test('clean, once the pull request is open, and still once it merged, names each
   for (const kept of ['summary.md', 'review.md', 'state.json']) assert.ok(existsSync(join(runB, kept)), kept);
   assert.ok(existsSync(join(runA, 'steps')), 'a run not cleaned keeps its working copies');
   assert.deepEqual((await stateOf(url)).closed, [nameA], 'a cleaned run is no longer offered');
-});
+}));
 
-test('a night whose run the board started at another ref is committed on top of origin/main, so its pull request carries the night\'s commit alone', async (t) => {
+test('a night whose run the board started at another ref is committed on top of origin/main, so its pull request carries the night\'s commit alone', showingChildLogs(async (t) => {
   const { kit, url, ghCalls } = await kitBoard(t, [caseFile('a', { order: 1 })], () => ({ turns: [{ text: 'Done a.' }], judgements: [{ grade: pass }] }));
   // A ticket's branch, pushed before it merges, with a commit main lacks.
   git(kit.dir, 'switch', '-q', '-c', 'ticket');
@@ -1290,7 +1352,7 @@ test('a night whose run the board started at another ref is committed on top of 
   assert.equal(git(worktree, 'rev-parse', 'uat/queue^'), kit.originMain(), 'the night\'s commit sits on origin/main');
   assert.deepEqual(git(worktree, 'show', '--name-only', '--format=', 'uat/queue').split('\n'), ['.claude/skills/uat/ledger.json']);
   assert.equal(existsSync(join(worktree, 'ticket.txt')), false, 'and carries nothing of the ticket');
-});
+}));
 
 test('the page offers the steps that close the review in their order, each showing its commands and their input before the button that runs them', async (t) => {
   const run = makeRun(t, [caseFile('a', { order: 1 })]);
