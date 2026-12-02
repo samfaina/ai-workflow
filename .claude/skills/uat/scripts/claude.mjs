@@ -83,6 +83,11 @@ export class RefusedTwice extends Refused {
   get refusal() {
     return this.attempts.at(-1).refusal;
   }
+
+  // The JSON object the last reply held, or null.
+  get last() {
+    return this.attempts.at(-1).value;
+  }
 }
 
 // One judgement call for the step `{ id, workdir, stepDir, judgeModel }`.

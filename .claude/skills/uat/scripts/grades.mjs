@@ -22,11 +22,14 @@ export function validateGrades(grades, uatCase, assertionResults, checks) {
   if (grades.verdict !== 'Pass') return;
   const [unchecked] = uncheckedTurns(uatCase, checks);
   if (unchecked !== undefined) throw new Refused(`cannot be Pass: turn ${unchecked} was never checked`);
-  const failed = assertionResults.filter((r) => !r.ok).map((r) => r.name);
+  const failed = failedAssertions(assertionResults);
   if (failed.length > 0) throw new Refused(`cannot be Pass: failed assertions: ${failed.join(', ')}`);
   const unproven = (grades.judge ?? []).filter((g) => g.result !== 'pass').map((g) => g.criterion);
   if (unproven.length > 0) throw new Refused(`cannot be Pass: criteria not passed: ${unproven.join('; ')}`);
 }
+
+// The names of the assertions that failed among `assertionResults`.
+export const failedAssertions = (assertionResults) => assertionResults.filter((r) => !r.ok).map((r) => r.name);
 
 // Every assertion result of a step's checks.json: each turn's, then the final.
 export const assertionResultsOf = (checks) => [...Object.values(checks.turns).flat(), ...checks.final];

@@ -53,7 +53,7 @@ import { asJson, claude, claudeCommand, judgement, RefusedTwice, section, tail }
 import { now, STOP_REASONS, stopReason } from './clock.mjs';
 import { readCase } from './fingerprint.mjs';
 import { githubRepo } from './github-repo.mjs';
-import { assertionResultsOf, uncheckedTurns, VERDICTS } from './grades.mjs';
+import { assertionResultsOf, failedAssertions, uncheckedTurns, VERDICTS } from './grades.mjs';
 import { readJson, writeJson } from './json-file.mjs';
 import { Refused } from './refused.mjs';
 import { callsOf } from './shell-commands.mjs';
@@ -528,7 +528,7 @@ function acceptReply(step, text) {
 // table: the assertions that failed and the turns never checked. Empty when
 // every check passed.
 function passRuledOut(uatCase, checks) {
-  const failed = assertionResultsOf(checks).filter((result) => !result.ok).map((result) => `- The assertion "${result.name}" failed.`);
+  const failed = failedAssertions(assertionResultsOf(checks)).map((name) => `- The assertion "${name}" failed.`);
   const unchecked = uncheckedTurns(uatCase, checks).map((turn) => `- The case's turn ${turn} has assertions of its own and was never checked, since it was never sent.`);
   if (failed.length + unchecked.length === 0) return [];
   const listed = [...failed, ...unchecked].join('\n');
@@ -637,13 +637,12 @@ export function gradeStep(step, { ended, checks, accept, movedOn = [] }) {
 // environment finding that quotes the last refusal and the refused verdict.
 // The refused grades stay in the step folder, in REFUSED_GRADES_FILE.
 function fallbackGrades(uatCase, refusedTwice) {
-  const { refusal } = refusedTwice;
-  const last = refusedTwice.attempts.at(-1).value;
+  const { refusal, last } = refusedTwice;
   let refused = 'The refused reply held no grades.';
   if (last !== null) refused = typeof last.verdict === 'string' ? `The refused grade gave the verdict ${last.verdict}.` : 'The refused grade gave no verdict.';
   return {
     verdict: 'Not proven',
-    line: "The grader's grade of this step was refused twice, so the UAT driver recorded the step as Not proven, for a person to grade by hand.",
+    line: `${uatCase.title}: the grader's grade of this step was refused twice, so nothing checked what the case expects, and the UAT driver recorded it as Not proven for a person to grade by hand.`,
     judge: (uatCase.assertions ?? [])
       .filter((assertion) => assertion.judge)
       .map(({ judge }) => ({ criterion: judge, result: 'not_proven', evidence: `Not graded: the grader's grade was refused twice, the last time because "${refusal}"` })),
