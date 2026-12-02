@@ -766,6 +766,123 @@ test('a step the permission host denied something in is never a Pass: the driver
   assert.deepEqual(recorded.findings.environment, [notProven.findings[0].text]);
 });
 
+// A case whose one assertion fails, as no session below writes note.md, and
+// that has a judge criterion.
+const noteCase = (id, order) =>
+  caseFile(id, { order, assertions: [{ name: 'note written', file: 'note.md', matches: '^hi$' }, { judge: 'It wrote a note' }], cleanup: ["Set-Content -Path cleanup.txt -Value 'ran'"] });
+const passedNote = { verdict: 'Pass', line: 'The skill wrote the note.', judge: [{ criterion: 'It wrote a note', result: 'pass', evidence: 'the session says "I wrote the note"' }], findings: [] };
+
+test('a grade refused twice because a failed assertion rules out its Pass is recorded as Not proven, with an environment finding that quotes the refusal and the refused verdict, and the run goes on', (t) => {
+  const run = makeRun(t, [noteCase('a', 1), caseFile('b', { order: 2 })]);
+  const fake = fakeClaude(run, { turns: [{ text: 'I wrote the note.' }, { text: 'Done.' }], judgements: [{ grade: passedNote }, { grade: passedNote }, { grade: pass() }] });
+
+  const result = auto(run, fake);
+
+  assert.equal(result.status, 0, result.report);
+  assert.deepEqual(fake.sessions().map((call) => call.prompt), ['/a', '/b']);
+  const stepDir = join(run.runDir, 'steps', 'a');
+  const recorded = JSON.parse(readText(join(run.runDir, 'results', 'a.json')));
+  assert.equal(recorded.verdict, 'Not proven');
+  assert.match(recorded.line, /grade[\s\S]*refused twice/);
+  assert.equal(recorded.judge.length, 1);
+  assert.equal(recorded.judge[0].criterion, 'It wrote a note');
+  assert.equal(recorded.judge[0].result, 'not_proven');
+  assert.match(recorded.judge[0].evidence, /refused twice/);
+  assert.deepEqual(recorded.findings.skill, []);
+  assert.equal(recorded.findings.environment.length, 1);
+  assert.match(recorded.findings.environment[0], /cannot be Pass: failed assertions: note written/);
+  assert.match(recorded.findings.environment[0], /verdict Pass\b/);
+  assert.equal(run.state().results.b.verdict, 'Pass');
+  const refused = JSON.parse(readText(join(stepDir, 'refused-grades.json')));
+  assert.deepEqual(refused.map((attempt) => attempt.grades), [passedNote, passedNote]);
+  assert.match(refused[1].refusal, /cannot be Pass: failed assertions: note written/);
+  assert.equal(readText(join(stepDir, 'repo', 'cleanup.txt')).trim(), 'ran', 'the fallback step runs its cleanup lines');
+});
+
+test('a grade refused twice for anything else, a missing line, a criterion without evidence or a reply with no JSON, is recorded as Not proven the same way', (t) => {
+  const run = makeRun(t, [noteCase('a', 1), noteCase('b', 2), caseFile('c', { order: 3 })]);
+  const failed = { verdict: 'Fail', line: 'The skill wrote no note.', judge: [{ criterion: 'It wrote a note', result: 'fail', evidence: 'no file `note.md`' }], findings: [] };
+  const noLine = { ...failed, line: '' };
+  const noEvidence = { ...failed, judge: [{ criterion: 'It wrote a note', result: 'fail' }] };
+  const fake = fakeClaude(run, {
+    turns: [{ text: 'Done.' }, { text: 'Done.' }, { text: 'Done.' }],
+    judgements: [{ grade: noLine }, { grade: noEvidence }, { grade: 'I cannot grade this step.' }, { grade: 'Still no grade.' }, { grade: pass() }],
+  });
+
+  const result = auto(run, fake);
+
+  assert.equal(result.status, 0, result.report);
+  assert.deepEqual(Object.values(run.state().results).map((r) => r.verdict), ['Not proven', 'Not proven', 'Pass']);
+  const resultOf = (id) => JSON.parse(readText(join(run.runDir, 'results', `${id}.json`)));
+  assert.match(resultOf('a').findings.environment[0], /no evidence for criterion: It wrote a note"[\s\S]*verdict Fail\b/);
+  assert.deepEqual(resultOf('a').judge.map((g) => g.result), ['not_proven']);
+  assert.match(resultOf('b').findings.environment[0], /"the reply holds no JSON object"[\s\S]*held no grades/);
+  const refused = JSON.parse(readText(join(run.runDir, 'steps', 'b', 'refused-grades.json')));
+  assert.deepEqual(refused.map((attempt) => [attempt.grades, attempt.reply]), [[null, 'I cannot grade this step.'], [null, 'Still no grade.']]);
+});
+
+test('the grade prompt names the failed assertions and the turns never checked ahead of the rules, as what rules out a Pass, and its retry names the verdicts allowed', (t) => {
+  const run = makeRun(t, [
+    caseFile('a', {
+      turns: [{ intent: 'Go on', reason: 'the case checks the next step', assertions: [{ name: 'next step done', file: 'next.md', matches: 'done' }] }],
+      assertions: [{ name: 'note written', file: 'note.md', matches: '^hi$' }],
+    }),
+  ]);
+  const notProven = { verdict: 'Not proven', line: 'The session stopped before the step the case checks.', judge: [], findings: [{ kind: 'skill', text: 'It stopped early.' }] };
+  const fake = fakeClaude(run, {
+    turns: [{ text: 'Shall I go on?' }],
+    judgements: [{ reply: { action: 'end', why: 'not waiting', reason: 'the agent is not waiting' } }, { grade: pass() }, { grade: notProven }],
+  });
+
+  const result = auto(run, fake);
+
+  assert.equal(result.status, 0, result.report);
+  const [first, retry] = gradeCalls(fake);
+  const rulesAt = first.prompt.indexOf('## Rules (GRADING.md)');
+  const outOfPass = first.prompt.indexOf('## What rules out a Pass');
+  assert.ok(outOfPass !== -1 && outOfPass < rulesAt, 'the failed checks come ahead of the rules');
+  const ruledOut = first.prompt.slice(outOfPass, rulesAt);
+  assert.match(ruledOut, /note written/);
+  assert.match(ruledOut, /turn 1/);
+  assert.match(ruledOut, /cannot be a Pass/);
+  const asked = retry.prompt.slice(first.prompt.length);
+  assert.match(asked, /was refused[\s\S]*cannot be Pass[\s\S]*Pass, Fail or Not proven[\s\S]*the table[\s\S]*Reply again/);
+  assert.equal(run.state().results.a.verdict, 'Not proven');
+});
+
+test('a grade prompt with every check passed names nothing that rules out a Pass', (t) => {
+  const run = makeRun(t, [caseFile('a', { assertions: [{ name: 'note written', file: 'note.md', matches: '^hi$' }] })]);
+  const fake = fakeClaude(run, { turns: [{ tools: [write('{{CWD}}/note.md', 'hi\n')], text: 'I wrote the note.' }], judgements: [{ grade: pass() }] });
+
+  assert.equal(auto(run, fake).status, 0);
+  assert.doesNotMatch(gradeCalls(fake)[0].prompt, /## What rules out a Pass/);
+});
+
+test('a reply judgement refused twice still stops the run, with no grade call and no result for its step', (t) => {
+  const run = makeRun(t, [caseFile('a', { order: 1, answers: [{ when: 'Which database to use', intent: 'SQLite', reason: 'the app has no server' }] }), caseFile('b', { order: 2 })]);
+  const fake = fakeClaude(run, { turns: [{ text: 'Which database should I use?' }], judgements: [{ reply: { action: 'wait' } }, { reply: { action: 'wait' } }] });
+
+  const result = auto(run, fake);
+
+  assert.equal(result.status, 1);
+  assert.match(result.output.message, /^a: the reply judgement was refused twice: "action" must be "reply" or "end"/);
+  assert.deepEqual(fake.judgements().map(kindOf), ['reply', 'reply']);
+  assert.deepEqual(run.state().results, {});
+});
+
+test('a grade judgement call that fails still stops the run, with no result for its step', (t) => {
+  const run = makeRun(t, [noteCase('a', 1), caseFile('b', { order: 2 })]);
+  const fake = fakeClaude(run, { turns: [{ text: 'Done.' }, { text: 'Done.' }], judgements: [{ fail: 'API Error: overloaded' }, { grade: pass() }] });
+
+  const result = auto(run, fake);
+
+  assert.equal(result.status, 1);
+  assert.match(result.output.message, /^a: the grade judgement call failed: exit 1[\s\S]*overloaded/);
+  assert.deepEqual(run.state().results, {});
+  assert.deepEqual(fake.sessions().map((call) => call.prompt), ['/a']);
+  assert.equal(existsSync(join(run.runDir, 'steps', 'a', 'refused-grades.json')), false);
+});
+
 test('an assisted case is skipped with its reason and stays due, and a case blocked by one that did not pass is skipped with its reason', (t) => {
   const run = makeRun(t, [
     caseFile('x', { order: 1, assisted: 'its checks read what the terminal shows' }),

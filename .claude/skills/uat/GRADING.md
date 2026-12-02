@@ -34,16 +34,18 @@ Every text written for review must make sense to someone who does not know the k
 
 ```json
 {
-  "verdict": "Pass",
+  "verdict": "Pass | Fail | Not proven",
   "line": "what was checked, in one sentence, for the summary",
-  "judge": [{ "criterion": "the text", "result": "pass", "evidence": "..." }],
+  "judge": [{ "criterion": "the text", "result": "pass | fail | not_proven", "evidence": "..." }],
   "findings": [{ "kind": "skill", "text": "..." }, { "kind": "environment", "text": "..." }]
 }
 ```
 
-- `verdict`: `Pass`, `Fail` or `Not proven`, from the table above.
+- `verdict`: one of `Pass`, `Fail` or `Not proven`, from the table above.
 - `line`: what was checked, in one sentence.
-- `judge`: one entry per criterion, its text as the case states it, with its result and evidence.
+- `judge`: one entry per criterion, its text as the case states it, with its result, one of `pass`, `fail` or `not_proven`, and evidence.
 - `findings`: one entry per problem, `kind` set to `skill` or `environment` by the sort above.
 
 `record` refuses a verdict outside the table, a missing `line`, and a criterion left ungraded or without evidence. It refuses a Pass with anything failing: an assertion that failed, a turn with assertions that was never checked, or a criterion whose result is not `pass`.
+
+In an unattended run, grades refused are asked for again once, with the refusal. When the grader's reply is refused twice, for any reason, the driver records the step as `Not proven` and goes on to the next case: its `line` says the grade was refused twice, each `judge` criterion is `not_proven` with evidence that names the refusal, and an environment finding quotes the last refusal and the verdict the refused grade gave. The refused replies stay in the step folder, in `refused-grades.json`. Such a step needs a look in the morning review. A grade judgement call that fails, rather than a reply refused, stops the run. `regrade` records nothing, so a grade it gets refused twice ends it with the refusal and records no fallback.
