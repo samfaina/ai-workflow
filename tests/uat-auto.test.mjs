@@ -177,7 +177,7 @@ test('a stop point ends the step with the turn unsent, a prose question no entry
   assert.deepEqual(Object.keys(run.state().results), ['stop', 'nofit', 'answered']);
 });
 
-test('a prose round is answered question by question: an entry answers one question at most, a drift answer takes only a recommendation the agent wrote and is recorded, and the grade sees the replies sent', (t) => {
+test('a prose round is answered question by question: an answers entry answers one question at most, a drift answer takes only a recommendation the agent wrote and is recorded, and the grade sees the replies sent', (t) => {
   const answers = [
     { when: 'In what order reservations are served', intent: 'Oldest first', reason: 'the ticket asks it' },
     { when: 'Whether the answer opens another decision', intent: 'No', reason: 'this ticket must clear the map' },
@@ -232,6 +232,38 @@ test('a prose round is answered question by question: an entry answers one quest
   assert.match(grade.prompt, /## Replies the driver sent[\s\S]*Q3: no, nothing else is left to decide/);
   // Both entries were used, so the turn after the reply ends the step with no judgement.
   assert.match(grade.prompt, /Every `turns` and `answers` entry had been used/);
+});
+
+test('a turns entry may answer every question of a prose round, and is sent once, but a reply that names two turns entries is refused', (t) => {
+  const turns = [
+    { intent: 'Accept all the answers it proposes to its open questions', reason: 'lets the draft reach a full version' },
+    { intent: 'Explicitly approve the spec', reason: 'the slices need an approved spec' },
+  ];
+  const run = makeRun(t, [caseFile('a', { answers: [], turns })]);
+  const round = ['❓ **Q1** - **Order**: oldest first?', '', '➡️ Yes.', '', '❓ **Q2** - **Holds**: a week?', '', '➡️ Yes.', '', '❓ **Q3** - **Notices**: by email?', '', '➡️ Yes.'].join('\n');
+  const message = 'I accept every answer you propose.';
+  const accept = (question, turn) => ({ question, entry: 'turn', ...(turn === undefined ? {} : { turn }), answer: 'Yes', reason: 'the first turn accepts every proposal' });
+  const fake = fakeClaude(run, {
+    turns: [{ text: round }, { text: 'The spec is a full draft now.' }],
+    judgements: [
+      { reply: { action: 'reply', message, questions: [accept('Order', 1), accept('Holds', 2), accept('Notices', 1)] } },
+      { reply: { action: 'reply', message, questions: [accept('Order', 1), accept('Holds'), accept('Notices', 1)] } },
+      { reply: { action: 'end', why: 'not waiting', reason: 'the agent is not waiting' } },
+      { grade: pass() },
+    ],
+  });
+
+  const result = auto(run, fake);
+  assert.equal(result.status, 0, result.report);
+
+  const [twoTurns, retry, after] = replyCalls(fake);
+  assert.match(twoTurns.prompt, /An `answers` entry answers one question at most; a `turns` entry may answer every question of the round it fits/);
+  assert.match(retry.prompt.slice(twoTurns.prompt.length), /was refused[\s\S]*names turns entries 1 and 2/);
+  assert.deepEqual(fake.sessions().map((call) => call.prompt), ['/a', message]);
+  assert.match(after.prompt, /Explicitly approve the spec/, 'the second turns entry is still left');
+  assert.doesNotMatch(after.prompt, /Accept all the answers it proposes/, 'the first turns entry was sent');
+  const logged = readText(join(run.runDir, 'steps', 'a', 'replies.jsonl')).trim().split('\n');
+  assert.equal(logged.length, 1);
 });
 
 test('a drift answer in prose may quote the recommendation without the Markdown marks the agent wrote, and one the agent did not write is still refused', (t) => {

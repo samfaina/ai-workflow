@@ -468,7 +468,7 @@ function replyPrompt(step, text) {
       [
         'First decide which entry fits each question, from the question and the entry\'s `when` alone. Then reply with one JSON object and nothing else, either:',
         '',
-        '- `{ "action": "reply", "questions": [...], "message": "..." }`, with one item per question the agent asked in this turn, each `{ "question": "<its text>", "entry": <n> | "turn" | null, "answer": "...", "reason": "..." }`. `entry` is the index of the `answers` entry that fits. It is `"turn"` when no `answers` entry fits, with `"turn": <its number above>`: the first `turns` entry not sent yet that fits the question, the ones before it being skipped. It is `null` for a drift answer, which takes the answer the agent recommended for that question: quote it, as the agent wrote it, in `"recommended": "..."`, and while an `answers` entry is left, name the closest one in `"closest": { "entry": <n>, "why": "<why its when does not fit>" }`. Each entry answers one question at most.',
+        '- `{ "action": "reply", "questions": [...], "message": "..." }`, with one item per question the agent asked in this turn, each `{ "question": "<its text>", "entry": <n> | "turn" | null, "answer": "...", "reason": "..." }`. `entry` is the index of the `answers` entry that fits. It is `"turn"` when no `answers` entry fits, with `"turn": <its number above>`: the first `turns` entry not sent yet that fits the question, the ones before it being skipped. It is `null` for a drift answer, which takes the answer the agent recommended for that question: quote it, as the agent wrote it, in `"recommended": "..."`, and while an `answers` entry is left, name the closest one in `"closest": { "entry": <n>, "why": "<why its when does not fit>" }`. An `answers` entry answers one question at most; a `turns` entry may answer every question of the round it fits, and the items that name `"turn"` all name the same one, since one message is sent per turn.',
         '- `{ "action": "end", "why": "...", "reason": "..." }`, where `why` is `"not waiting"` when the agent is not waiting for the person, `"stop point"` with `"check": <its index above>` naming the check that expects the agent to stop here, or `"no entry"` when a question has no entry that fits and no recommended answer.',
         '',
         '`message` is what the person types: the answer to each question, written for this turn, and nothing else.',
@@ -496,7 +496,11 @@ function acceptReply(step, text) {
     if (!filled(value.message)) return 'a reply needs the message the person types';
     if (!Array.isArray(value.questions) || value.questions.length === 0) return '"questions" must list each question of the turn, with its answer';
     const left = step.unusedAnswers();
+    // An `answers` entry answers one question at most. A `turns` entry is the
+    // whole message sent for the turn, so it may answer every question of the
+    // round, but only one turns entry is sent.
     const seen = new Set();
+    let sentTurn = null;
     for (const item of value.questions) {
       if (!filled(item?.question)) return 'each item of "questions" needs the question as the agent asked it';
       const name = `"${item.question}"`;
@@ -509,15 +513,19 @@ function acceptReply(step, text) {
         if (closest) return closest;
         continue;
       }
-      if (seen.has(item.entry)) return `${item.entry === 'turn' ? 'a turns entry' : `answers entry ${item.entry}`} answers two questions`;
-      seen.add(item.entry);
       if (item.entry === 'turn') {
         if (step.turnsSent >= turns.length) return 'every turn has been sent';
         const number = item.turn ?? step.turnsSent + 1;
         if (!(Number.isInteger(number) && number > step.turnsSent && number <= turns.length)) return `turn ${JSON.stringify(item.turn)} is not a turns entry left: those left are ${step.turnsSent + 1} to ${turns.length}`;
+        if (sentTurn !== null && sentTurn !== number) return `the reply names turns entries ${Math.min(sentTurn, number)} and ${Math.max(sentTurn, number)}, but one message is sent per turn: name the same turns entry for each question it answers`;
+        sentTurn = number;
         const checked = turns.slice(step.turnsSent, number - 1).findIndex((turn) => (turn.assertions ?? []).length > 0);
         if (checked !== -1) return `turn ${step.turnsSent + checked + 1} has checks of its own, so it is not skipped`;
-      } else if (!left.includes(item.entry)) return `answers entry ${item.entry} is not one left`;
+        continue;
+      }
+      if (seen.has(item.entry)) return `answers entry ${item.entry} answers two questions`;
+      seen.add(item.entry);
+      if (!left.includes(item.entry)) return `answers entry ${item.entry} is not one left`;
     }
     return null;
   };
