@@ -216,7 +216,7 @@ describe('GRADING.md', () => {
 
   test('holds the grading rules, and the skill body no longer does', () => {
     for (const rule of [
-      /not_proven/,
+      /pass, fail or not_proven, with evidence/,
       /evidence a reader can check/,
       /session log only for a detail the summary leaves out/,
       /skill defect/,
@@ -267,19 +267,42 @@ describe('GRADING.md', () => {
     assert.deepEqual(example.findings.map((f) => f.kind), ['skill', 'environment']);
   });
 
-  test('the grades JSON example is what record --grades takes', (t) => {
+  test('the grades JSON example gives no verdict or result to copy: each lists the values allowed, as the table and the rules name them', () => {
     const example = gradesExample();
-    const run = makeRun(t, [caseFile('c1', { assertions: example.judge.map((g) => ({ judge: g.criterion })) })]);
-    run.cli('next');
-    run.cli('check');
-    const file = join(run.runDir, 'grades.json');
-    writeFileSync(file, JSON.stringify(example));
+    assert.equal(example.verdict, 'Pass | Fail | Not proven');
+    assert.deepEqual(example.judge.map((g) => g.result), ['pass | fail | not_proven']);
+  });
 
-    const { status, stdout } = run.cli('record', '--grades', file);
+  test('the grades JSON example is what record --grades takes, with any verdict and result it lists', (t) => {
+    const example = gradesExample();
+    const choices = (placeholder) => placeholder.split(' | ');
+    for (const [index, verdict] of choices(example.verdict).entries()) {
+      // A Pass takes only passed criteria, by the table.
+      const result = verdict === 'Pass' ? 'pass' : choices(example.judge[0].result)[index];
+      const grades = { ...example, verdict, judge: example.judge.map((g) => ({ ...g, result })) };
+      const run = makeRun(t, [caseFile('c1', { assertions: example.judge.map((g) => ({ judge: g.criterion })) })]);
+      run.cli('next');
+      run.cli('check');
+      const file = join(run.runDir, 'grades.json');
+      writeFileSync(file, JSON.stringify(grades));
 
-    assert.equal(status, 0, stdout);
-    const saved = JSON.parse(readFileSync(join(run.runDir, 'results', 'c1.json'), 'utf8'));
-    assert.deepEqual(saved.findings, { skill: ['...'], environment: ['...'] });
+      const { status, stdout } = run.cli('record', '--grades', file);
+
+      assert.equal(status, 0, `${verdict}: ${stdout}`);
+      const saved = JSON.parse(readFileSync(join(run.runDir, 'results', 'c1.json'), 'utf8'));
+      assert.equal(saved.verdict, verdict);
+      assert.deepEqual(saved.findings, { skill: ['...'], environment: ['...'] });
+    }
+  });
+
+  test('says what an unattended run records when the grade is refused twice, where it says what record refuses, and the skill body says it where it says how an unattended run grades', () => {
+    const grades = textSection(grading, '## The grades file');
+    assert.match(grades, /`record` refuses/);
+    assert.match(grades, /refused twice[\s\S]*Not proven[\s\S]*not_proven[\s\S]*environment finding[\s\S]*last refusal[\s\S]*refused-grades\.json/);
+    assert.match(grades, /judgement call that fails[\s\S]*stops the run/);
+    assert.match(grades, /`regrade`[\s\S]*records no/);
+    const unattended = textLine(skill, 'A batch can also run as an **Unattended run**');
+    assert.match(unattended, /grades each step by \[GRADING\.md\]\(GRADING\.md\)[^.]*\.[^.]*refused twice[^.]*Not proven/);
   });
 });
 

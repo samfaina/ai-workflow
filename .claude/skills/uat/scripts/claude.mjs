@@ -71,16 +71,36 @@ function jsonIn(text) {
   }
 }
 
+// A judgement whose reply was refused twice. `attempts` holds each reply, in
+// order, as `{ value, text, refusal }`: the JSON object it held or null, its
+// text, and why it was refused. A call that failed is a plain Refused.
+export class RefusedTwice extends Refused {
+  constructor(message, attempts) {
+    super(message);
+    this.attempts = attempts;
+  }
+
+  get refusal() {
+    return this.attempts.at(-1).refusal;
+  }
+
+  // The JSON object the last reply held, or null.
+  get last() {
+    return this.attempts.at(-1).value;
+  }
+}
+
 // One judgement call for the step `{ id, workdir, stepDir, judgeModel }`.
 // `accept` returns why a value is refused, or null. A refused value is asked
-// again once, with the refusal, and refused twice it stops with that refusal.
-// Only the grade gets tools, to read the working copy and, in the step
-// folder, the session logs its prompt names.
-export function judgement(step, kind, prompt, accept) {
+// again once, with the refusal and then `retry`, and refused twice it stops
+// with RefusedTwice. Only the grade gets tools, to read the working copy and,
+// in the step folder, the session logs its prompt names.
+export function judgement(step, kind, prompt, accept, { retry = '' } = {}) {
   const grade = kind === 'grade';
   const args = ['-p', '--model', step.judgeModel, '--output-format', 'json', '--no-session-persistence', '--tools', grade ? 'Read,Grep,Glob' : ''];
   if (grade) args.push('--add-dir', step.stepDir);
   let ask = prompt;
+  const attempts = [];
   for (let attempt = 1; ; attempt += 1) {
     const result = claude(args, { cwd: step.workdir, input: ask });
     let text = null;
@@ -95,8 +115,9 @@ export function judgement(step, kind, prompt, accept) {
     const value = jsonIn(text);
     const refusal = value === null ? 'the reply holds no JSON object' : accept(value);
     if (refusal === null) return value;
-    if (attempt === 2) throw new Refused(`${step.id}: the ${kind} judgement was refused twice: ${refusal}`);
-    ask = `${prompt}\n\n## Your last reply was refused\n\n${refusal}\n\nReply again with one JSON object.`;
+    attempts.push({ value, text, refusal });
+    if (attempt === 2) throw new RefusedTwice(`${step.id}: the ${kind} judgement was refused twice: ${refusal}`, attempts);
+    ask = `${prompt}\n\n## Your last reply was refused\n\n${refusal}\n\n${retry ? `${retry}\n\n` : ''}Reply again with one JSON object.`;
   }
 }
 

@@ -19,8 +19,9 @@
 // logged for grading. A drift answer names the closest entry it ruled out, and
 // an end at a stop point names the check that expects it. How the step ended
 // is saved in the step folder. Each step gets one judgement call by
-// GRADING.md. Before the first case, a liveness check confirms that the hook
-// and the permission host are live.
+// GRADING.md, and grades it refuses twice are recorded as Not proven so that
+// the run goes on, as GRADING.md says. Before the first case, a liveness
+// check confirms that the hook and the permission host are live.
 //
 // A case writes to GitHub only on the scratch repo, the source clone's GitHub
 // remote: the permission host filters the session's gh and git commands, and
@@ -48,10 +49,11 @@ import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
-import { asJson, claude, claudeCommand, judgement, section, tail } from './claude.mjs';
+import { asJson, claude, claudeCommand, judgement, RefusedTwice, section, tail } from './claude.mjs';
 import { now, STOP_REASONS, stopReason } from './clock.mjs';
 import { readCase } from './fingerprint.mjs';
 import { githubRepo } from './github-repo.mjs';
+import { assertionResultsOf, failedAssertions, uncheckedTurns, VERDICTS } from './grades.mjs';
 import { readJson, writeJson } from './json-file.mjs';
 import { Refused } from './refused.mjs';
 import { callsOf } from './shell-commands.mjs';
@@ -73,6 +75,9 @@ const ASKS_FILE = 'asks.jsonl';
 const REPLIES_FILE = 'replies.jsonl';
 // How the step ended, as the grading call reads it.
 export const ENDED_FILE = 'ended.txt';
+// The grades a grade judgement refused twice, kept for review beside the
+// grades the driver recorded instead.
+const REFUSED_GRADES_FILE = 'refused-grades.json';
 // Long enough for the hook's judgement call and its one retry.
 const ASK_HOOK_TIMEOUT_S = 300;
 // The liveness check's SessionStart hook only writes a file.
@@ -518,6 +523,18 @@ function acceptReply(step, text) {
   };
 }
 
+// The section of the grade prompt that names the checks of the step that did
+// not pass, ahead of the rules, since each rules out a Pass by GRADING.md's
+// table: the assertions that failed and the turns never checked. Empty when
+// every check passed.
+function passRuledOut(uatCase, checks) {
+  const failed = failedAssertions(assertionResultsOf(checks)).map((name) => `- The assertion "${name}" failed.`);
+  const unchecked = uncheckedTurns(uatCase, checks).map((turn) => `- The case's turn ${turn} has assertions of its own and was never checked, since it was never sent.`);
+  if (failed.length + unchecked.length === 0) return [];
+  const listed = [...failed, ...unchecked].join('\n');
+  return [section('What rules out a Pass', `These checks of the step did not pass, so its verdict cannot be a Pass: give Fail or Not proven, as the table in the rules below says.\n\n${listed}`)];
+}
+
 // `movedOn` names the later cases of the run that continued in the step's
 // working copy since the step ended, as a regrade finds them: the prompt says
 // that the working copy holds their changes too.
@@ -537,6 +554,7 @@ function gradePrompt(step, ended, checks, summary, movedOn = []) {
           ),
         ]
       : []),
+    ...passRuledOut(step.uatCase, checks),
     section('Rules (GRADING.md)', readFileSync(join(skillDir, 'GRADING.md'), 'utf8')),
     section('The case', asJson(step.uatCase)),
     section('How the step ended', ended),
@@ -609,8 +627,37 @@ function denialRefusal(grades, denials) {
 export function gradeStep(step, { ended, checks, accept, movedOn = [] }) {
   const summary = readerMjs('summary', step.stepDir);
   const denials = [...hostDenials(step.hostLog), ...askDenials(step)];
-  return judgement(step, 'grade', gradePrompt(step, ended, checks, summary, movedOn), (grades) => denialRefusal(grades, denials) ?? accept(grades));
+  const retry = `The verdict is one of ${VERDICTS.slice(0, -1).join(', ')} or ${VERDICTS.at(-1)}: give the one the table in the rules gives for this step.`;
+  return judgement(step, 'grade', gradePrompt(step, ended, checks, summary, movedOn), (grades) => denialRefusal(grades, denials) ?? accept(grades), { retry });
 }
+
+// The grades the driver records, by GRADING.md, for a step whose grade
+// judgement was refused twice (`refusedTwice`, a RefusedTwice), so that the
+// run goes on: Not proven, each `judge` criterion not_proven, and an
+// environment finding that quotes the last refusal and the refused verdict.
+// The refused grades stay in the step folder, in REFUSED_GRADES_FILE.
+function fallbackGrades(uatCase, refusedTwice) {
+  const { refusal, last } = refusedTwice;
+  let refused = 'The refused reply held no grades.';
+  if (last !== null) refused = typeof last.verdict === 'string' ? `The refused grade gave the verdict ${last.verdict}.` : 'The refused grade gave no verdict.';
+  return {
+    verdict: 'Not proven',
+    line: `${uatCase.title}: the grader's grade of this step was refused twice, so nothing checked what the case expects, and the UAT driver recorded it as Not proven for a person to grade by hand.`,
+    judge: (uatCase.assertions ?? [])
+      .filter((assertion) => assertion.judge)
+      .map(({ judge }) => ({ criterion: judge, result: 'not_proven', evidence: `Not graded: the grader's grade was refused twice, the last time because "${refusal}"` })),
+    findings: [
+      {
+        kind: 'environment',
+        text: `The grader's grade was refused twice, so nothing graded this step. The last refusal: "${refusal}". ${refused} Both refused replies are in ${REFUSED_GRADES_FILE} in the step folder.`,
+      },
+    ],
+  };
+}
+
+// The refused grades of a RefusedTwice, for REFUSED_GRADES_FILE: each reply's
+// grades and why they were refused, and the reply's text when it held none.
+const refusedGrades = (refusedTwice) => refusedTwice.attempts.map(({ value, text, refusal }) => (value === null ? { grades: null, reply: text, refusal } : { grades: value, refusal }));
 
 // The session a `continues` case resumes: the one its earlier case picked.
 function continuedSession(runDir, uatCase) {
@@ -837,7 +884,14 @@ function runStep(run, uatCase, brief) {
       return error.message;
     }
   };
-  gradeStep(step, { ended, checks, accept });
+  try {
+    gradeStep(step, { ended, checks, accept });
+  } catch (error) {
+    if (!(error instanceof RefusedTwice)) throw error;
+    writeJson(join(stepDir, REFUSED_GRADES_FILE), refusedGrades(error));
+    writeJson(gradesFile, fallbackGrades(uatCase, error));
+    runMjs('record', runDir, '--grades', gradesFile);
+  }
   runCleanup(uatCase, startedAt, { workdir, stepDir, env: step.env }, 'the result is recorded, so it goes on with the next case');
 }
 

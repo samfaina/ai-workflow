@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
@@ -172,15 +172,19 @@ test('a case file changed since the step ran is graded as it is now, with a warn
   assert.match(result.output.warnings[0], /case file of a .* has changed since the step ran/);
 });
 
-test('grades refused twice, by the checks record applies or for a denial the case did not expect, end the regrade with no regrade file', (t) => {
+test('grades refused twice, by the checks record applies or for a denial the case did not expect, end the regrade with no regrade file and record no Not proven fallback, as auto would', (t) => {
   const unproven = { ...passing, judge: [{ ...passing.judge[0], result: 'fail' }] };
   const checked = finishedRun(t, { regrades: [unproven, unproven] });
+  const kept = [join(checked.stepDir, 'grades.json'), join(checked.run.runDir, 'results', 'a.json'), join(checked.run.runDir, 'state.json')];
+  const before = kept.map(readText);
   const refused = checked.regrade('--case', 'a');
   assert.equal(refused.status, 1, refused.report);
   assert.match(refused.output.message, /a: the grade judgement was refused twice: cannot be Pass: criteria not passed: It wrote a note/);
   const [, first, retry] = gradeCalls(checked.fake);
   assert.match(retry.prompt.slice(first.prompt.length), /was refused[\s\S]*cannot be Pass/);
   assert.deepEqual(regradeFiles(checked.stepDir), []);
+  assert.deepEqual(kept.map(readText), before);
+  assert.equal(existsSync(join(checked.stepDir, 'refused-grades.json')), false);
 
   const notProven = { ...failing, verdict: 'Not proven', findings: [{ kind: 'environment', text: 'The permission host denied a Write.' }] };
   const outside = { tools: [write('{{CWD}}/../escape.txt', 'out\n')], text: 'Done.' };
