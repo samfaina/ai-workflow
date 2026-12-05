@@ -54,6 +54,7 @@ const scriptsToo = `${everyFile}, \`SKILL.md\` and each helper script alike, com
 test("the citation rule and its re-read cover every file in the verify skill's folder, script comments included", () => {
   for (const [where, text] of [
     ['the rule', introduction],
+    ['the step 1 re-check', textLine(findTheApp, 'A repo with no runnable app')],
     ['the step 4 re-read', textLine(runItOnce, 'Before the commit')],
     ['the template', templateIntro],
   ]) {
@@ -128,12 +129,31 @@ test('a skill that writes shell scripts gets a .gitattributes in its own folder 
   assert.match(doneWhen(writeTheSkill), /\.gitattributes/);
 });
 
+// The judge criteria of the UAT case that grades a real run.
+const caseJudges = JSON.parse(readFileSync(join(uatSkillDir, 'cases/aw-create-verify.json'), 'utf8'))
+  .assertions.filter((a) => a.judge)
+  .map((a) => a.judge);
+
 test('the UAT case judges quoted citations, port handling and LF scripts on a real run', () => {
-  const uatCase = JSON.parse(readFileSync(join(uatSkillDir, 'cases/aw-create-verify.json'), 'utf8'));
-  const judges = uatCase.assertions.filter((a) => a.judge).map((a) => a.judge);
-  assert.ok(judges.some((j) => /citation/i.test(j) && /quot/i.test(j)), 'no judge for quoted citations');
-  assert.ok(judges.some((j) => /by (its )?port/i.test(j)), 'no judge for killing by port');
-  assert.ok(judges.some((j) => /shell script/i.test(j) && /eol: lf/.test(j)), 'no judge for LF shell scripts');
+  assert.ok(caseJudges.some((j) => /citation/i.test(j) && /quot/i.test(j)), 'no judge for quoted citations');
+  assert.ok(caseJudges.some((j) => /by (its )?port/i.test(j)), 'no judge for killing by port');
+  assert.ok(caseJudges.some((j) => /shell script/i.test(j) && /eol: lf/.test(j)), 'no judge for LF shell scripts');
+});
+
+test("the UAT case's citation judges cover every file in the verify skill's folder, script comments included", () => {
+  const citationJudges = caseJudges.filter((j) => /citation/i.test(j));
+  assert.notEqual(citationJudges.length, 0, 'no judge for citations');
+  for (const judge of citationJudges) {
+    assert.ok(judge.includes(scriptsToo), judge);
+  }
+});
+
+test("the UAT case's port judge covers every file in the verify skill's folder, script comments included", () => {
+  const portJudges = caseJudges.filter((j) => /by (its )?port/i.test(j));
+  assert.notEqual(portJudges.length, 0, 'no judge for killing by port');
+  for (const judge of portJudges) {
+    assert.ok(judge.includes(scriptsToo), judge);
+  }
 });
 
 test('Diagnose and Drive use the ports Start took, so a moved app is not confused with what holds its port', () => {
