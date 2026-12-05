@@ -219,7 +219,7 @@ The table in a verify skill that lists the features a user reaches in the app, e
 _Avoid_: route list, sitemap
 
 **Citation**:
-A `file:line` reference in any file of a verify skill, its `SKILL.md` or a helper script, with the text of that line quoted beside it and checked against the file.
+A `file:line` reference in a verify skill, in its `SKILL.md` or in one of its helper scripts, with the text of that line quoted beside it and checked against the file.
 _Avoid_: source link, reference (alone)
 
 **Process identity**:

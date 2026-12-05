@@ -12,7 +12,7 @@ Write the repo's **verify skill**: the skill that starts, drives and observes th
 
 The verify skill holds only what the repo or a run proved. Every command and URL in it names where it came from (a file and line, or the run that confirmed it), and nothing in it is guessed: what the repo does not say, the user answers.
 
-A `file:line` reference is a **citation**, and it carries the text it cites, quoted beside it: `` `package.json:7` `"dev": "node server.js"` ``. The rule holds in every file of the skill's folder, `SKILL.md` and each helper script alike, comments included. Before writing a citation, open the file and confirm the line holds what you cite. Leave a secret's value out of the quote.
+A `file:line` reference is a **citation**, and it carries the text it cites, quoted beside it: `` `package.json:7` `"dev": "node server.js"` ``. This holds in every file in `.claude/skills/verify-<app>/`, `SKILL.md` and each helper script alike, comments included. Before writing a citation, open the file and confirm the line holds what you cite. Leave a secret's value out of the quote.
 
 ## Configuration
 
@@ -39,7 +39,7 @@ Whatever the access levels say, the agent never force-pushes (`--force`, `--forc
 
 Read the README, the project manifests (`package.json`, `pyproject.toml`, `Cargo.toml`, `go.mod`, a `Makefile`, `docker-compose.yml`, a `Procfile` and the like) and the CI workflows, and decide what the app is: a server or API, a web front end, a CLI, a desktop or mobile app, or a mix of these.
 
-A repo with no runnable app, such as a library, gets no verify skill: its tests are the evidence. Say so and stop. When `.claude/skills/verify-<app>/` already exists, read it: this run updates it in place, keeping what still holds. Re-check every citation it keeps against its file, correcting a line that moved and adding the quote where one is missing.
+A repo with no runnable app, such as a library, gets no verify skill: its tests are the evidence. Say so and stop. When `.claude/skills/verify-<app>/` already exists, read it: this run updates it in place, keeping what still holds. Re-check every citation it keeps against its file, in every file in the folder, scripts included, correcting a line that moved and adding the quote where one is missing.
 
 Done when you can name the app, its kind and its `<app>` slug, or have said why the repo gets no verify skill.
 
@@ -65,7 +65,7 @@ Write `.claude/skills/verify-<app>/SKILL.md` from [`VERIFY-TEMPLATE.md`](VERIFY-
 
 Write nothing else into the repo, and leave its root `.gitattributes` alone: the verify skill must work from what is already there.
 
-Done when the skill's every section is filled, each command names its source, each citation quotes its text (in every file of the skill's folder, scripts included), the feature map is in it, and the folder holds its `.gitattributes` if the skill has shell scripts.
+Done when the skill's every section is filled, each command names its source, each citation in every file in `.claude/skills/verify-<app>/` quotes its text, the feature map is in it, and the folder holds its `.gitattributes` if the skill has shell scripts.
 
 ### 4. Run it once end to end
 
@@ -77,9 +77,9 @@ Follow the skill you wrote, as `/aw-verify` will, with nothing from your own exp
 
 When a step fails, first stop, through its process identities, anything the failed attempt left running. Then fix the skill, not the app, and run all three again from the start. After three failed runs, when the fix needs a change to the app, or when the port Start needs is held by something this run did not start and the app allows no other, stop: report the failing step and its output, and leave the skill where it is for the user to decide.
 
-Before the commit, re-read every citation in the skill against its file, going through every file in the skill's folder, `SKILL.md` and each script alike: the line must hold the quoted text. Correct any that does not, add the quote to any that lacks one, and when a correction changes a command, run all three again.
+Before the commit, search every file in `.claude/skills/verify-<app>/`, `SKILL.md` and each helper script alike, comments included, for `file:line` citations, and re-read each one against its file: the line must hold the quoted text. Correct any that does not, add the quote to any that lacks one, and when a correction changes a command, run all three again.
 
-Done when one run, start to clean-up, followed the skill as written and passed, and every citation matched its file, across every file in the skill's folder.
+Done when one run, start to clean-up, followed the skill as written and passed, and every citation in every file in `.claude/skills/verify-<app>/` matched its file.
 
 ### 5. Commit locally
 
