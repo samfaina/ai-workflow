@@ -247,7 +247,7 @@ const unticked = (c) => c.assertions.filter((a) => a.file === 'docs/specs/renew-
 test('aw-slices plans three unticked slices, and aw-build-slice-3 leaves none unticked', () => {
   const slices = byId.get('aw-slices');
   assert.match(slices.command, /\b(three|tres|3)\b/, 'the command asks for three slices');
-  assert.ok(slices.answers.some((a) => /three/.test(a.intent) && !a.drift), 'an answer approves a plan of three, or asks for three');
+  assert.ok(slices.answers.some((a) => /\bthree\b/i.test(a.intent) && !a.drift), 'an answer approves a plan of three, or asks for three');
   assert.ok(!slices.answers.some((a) => /\b(four|cuatro|4)\b/i.test(`${a.when} ${a.intent}`)), 'no answer approves a plan of four');
   assert.deepEqual(unticked(slices).map((a) => a.count), [3]);
   assert.deepEqual(unticked(byId.get('aw-build-slice-3')).map((a) => a.count), [0]);
