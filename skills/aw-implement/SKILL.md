@@ -92,9 +92,11 @@ Done when none of these holds.
 
 Create or continue the journal as **The journal** says, opening this call's heading with its limit and, on the fast route, intake's whole report when you have it.
 
-On the standard route, read the Slice plan. Name each HITL slice not yet done, and what the user will be needed for, from its name and Delivers line, so they know when they will be needed. With none, say so.
+On the standard route, read the Slice plan and write a message to the user before step 4 starts any build, so they know when they will be needed. Name each HITL slice not yet done, by its number and name, and what the user will be needed for, from its name and Delivers line. With none, say in the message that no HITL slice is left.
 
-Done when the journal holds this call's heading, and the user knows which slices will need them.
+When its name and Delivers line do not say what the person is for, infer the most likely need from its criteria and Delivers line: a judgement on a design or UI, credentials or an account only they have, or a check only they can make. Name it, say plainly that it is a guess, and say it will be confirmed when the slice starts. Never leave the need out.
+
+Done when the journal holds this call's heading and, on the standard route, the message was shown before the first build and either names each HITL slice not yet done with what the user will be needed for, or says no HITL slice is left. The fast route has no slice plan and no message.
 
 ### 4. Build what is left
 
