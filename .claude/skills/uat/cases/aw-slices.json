@@ -11,7 +11,20 @@
     "npm ci"
   ],
   "command": "/ai-workflow:aw-slices",
-  "answers": [],
+  "answers": [
+    {
+      "when": "Plan de 4 slices para renew-loan: 1 `renewals` en el Préstamo (AC-7); 2 Renovar un Préstamo activo (AC-1, AC-6; bloq. 1); 3 Bloqueo por Multas del Socio (AC-8, AC-9, AC-2; bloq. 2); 4 Rechazos por estado: devuelto, ya renovado, vencido (AC-5, AC-4, AC-3; bloq. 2 y 3). Todos AFK. ¿Te parecen bien el tamaño, los bloqueos y el orden (lo más arriesgado primero)?",
+      "intent": "De acuerdo (Recomendado)",
+      "reason": "Drift: el caso no tiene entradas en `answers`. Los checks esperan que se escriban y publiquen los tickets espejo, así que esta aprobación del plan no es un punto de parada. Acepto el plan recomendado tal como está para que la ejecución siga hasta publicar un ticket por slice con sus dependencias.",
+      "drift": true
+    },
+    {
+      "when": "Seam propuesta: tests HTTP en `tests/loans.test.ts` con startApp(), seedSample() y setToday. Prueba AC-1 a AC-9; no cubre el reloj real, seedLarge ni el README. Ningún criterio queda a `verify:` ni a `manual:`. ¿La aceptas?",
+      "intent": "Acepto (Recomendado)",
+      "reason": "Drift: no hay entradas en `answers`, y ningún check espera que el agente se detenga en la aprobación de la seam. Acepto la seam HTTP recomendada, que cubre AC-1 a AC-9, para que el agente complete la Test strategy, informe de los huecos de cobertura y continúe con los tickets.",
+      "drift": true
+    }
+  ],
   "turns": [
     {
       "intent": "Accept the slice plan and the test strategy",
