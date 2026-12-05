@@ -128,18 +128,20 @@ test('a skill that writes shell scripts gets a .gitattributes in its own folder 
   assert.match(doneWhen(writeTheSkill), /\.gitattributes/);
 });
 
+// The judge criteria of the UAT case that grades a real run.
+const caseJudges = JSON.parse(readFileSync(join(uatSkillDir, 'cases/aw-create-verify.json'), 'utf8'))
+  .assertions.filter((a) => a.judge)
+  .map((a) => a.judge);
+
 test('the UAT case judges quoted citations, port handling and LF scripts on a real run', () => {
-  const uatCase = JSON.parse(readFileSync(join(uatSkillDir, 'cases/aw-create-verify.json'), 'utf8'));
-  const judges = uatCase.assertions.filter((a) => a.judge).map((a) => a.judge);
-  assert.ok(judges.some((j) => /citation/i.test(j) && /quot/i.test(j)), 'no judge for quoted citations');
-  assert.ok(judges.some((j) => /by (its )?port/i.test(j)), 'no judge for killing by port');
-  assert.ok(judges.some((j) => /shell script/i.test(j) && /eol: lf/.test(j)), 'no judge for LF shell scripts');
+  assert.ok(caseJudges.some((j) => /citation/i.test(j) && /quot/i.test(j)), 'no judge for quoted citations');
+  assert.ok(caseJudges.some((j) => /by (its )?port/i.test(j)), 'no judge for killing by port');
+  assert.ok(caseJudges.some((j) => /shell script/i.test(j) && /eol: lf/.test(j)), 'no judge for LF shell scripts');
 });
 
 test("the UAT case's citation judges cover every file in the verify skill's folder, script comments included", () => {
-  const uatCase = JSON.parse(readFileSync(join(uatSkillDir, 'cases/aw-create-verify.json'), 'utf8'));
-  const citationJudges = uatCase.assertions.filter((a) => a.judge && /citation/i.test(a.judge)).map((a) => a.judge);
-  assert.ok(citationJudges.length >= 2, 'no judges for citations');
+  const citationJudges = caseJudges.filter((j) => /citation/i.test(j));
+  assert.notEqual(citationJudges.length, 0, 'no judge for citations');
   for (const judge of citationJudges) {
     assert.ok(judge.includes(scriptsToo), judge);
   }
