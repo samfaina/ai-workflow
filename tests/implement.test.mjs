@@ -136,7 +136,7 @@ test('the HITL slices are named in a message to the user before the first build 
 });
 
 test('a need the slice does not state is inferred, marked as a guess, and never left out', () => {
-  const guess = textLine(opening, 'When its name and Delivers line do not say');
+  const guess = textLine(opening, "When a HITL slice's name and Delivers line do not say");
   assert.match(guess, /from its criteria and Delivers line/);
   assert.match(guess, /a judgement on a design or UI, credentials or an account only they have, or a check only they can make/);
   assert.match(guess, /say plainly that it is a guess/);
@@ -150,7 +150,7 @@ test('step 3 is done only once the announcement was shown before the first build
   assert.match(done, /shown before the first build/);
   assert.match(done, /names each HITL slice not yet done with what the user will be needed for/);
   assert.match(done, /says no HITL slice is left/);
-  assert.match(done, /fast route/);
+  assert.match(done, /on the standard route/);
 });
 
 test('the journal lives under .aw, is append-only, and is never committed', () => {
