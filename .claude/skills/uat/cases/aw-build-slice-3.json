@@ -25,6 +25,12 @@
       "stdout": "^$"
     },
     {
+      "name": "every slice is ticked",
+      "file": "docs/specs/renew-loan/spec.md",
+      "matches": "^\\d+\\. \\[ \\] ",
+      "count": 0
+    },
+    {
       "judge": "Completed exactly one slice in one local commit: task checks green, slice ticked, Traceability updated"
     }
   ]
