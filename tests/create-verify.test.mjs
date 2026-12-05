@@ -34,7 +34,7 @@ function operation(name) {
 test('a citation is opened and confirmed before it is written, and carries the text it cites', () => {
   assert.match(introduction, /open the file and confirm the line holds what you cite/i);
   assert.match(introduction, /quoted/i);
-  assert.match(writeTheSkill, /each citation quotes its text/i);
+  assert.match(writeTheSkill, /each citation in .* quotes its text/i);
   assert.match(templateIntro, /every `file:line` citation quotes the text it cites/i);
 });
 
@@ -43,8 +43,28 @@ test('updating a verify skill re-checks the citations it keeps', () => {
 });
 
 test('step 4 re-reads every citation against its file before the commit', () => {
-  assert.match(runItOnce, /re-read every citation in the skill against its file/i);
-  assert.match(doneWhen(runItOnce), /every citation matched its file/i);
+  assert.match(runItOnce, /for `file:line` citations, and re-read each one against its file/i);
+  assert.match(doneWhen(runItOnce), /every citation in .* matched its file/i);
+});
+
+// The scope every copy of the citation rule names, word for word.
+const everyFile = 'every file in `.claude/skills/verify-<app>/`';
+const scriptsToo = `${everyFile}, \`SKILL.md\` and each helper script alike, comments included`;
+
+test("the citation rule and its re-read cover every file in the verify skill's folder, script comments included", () => {
+  for (const [where, text] of [
+    ['the rule', introduction],
+    ['the step 4 re-read', textLine(runItOnce, 'Before the commit')],
+    ['the template', templateIntro],
+  ]) {
+    assert.ok(text.includes(scriptsToo), where);
+  }
+  for (const [where, text] of [
+    ['step 3 Done when', doneWhen(writeTheSkill)],
+    ['step 4 Done when', doneWhen(runItOnce)],
+  ]) {
+    assert.ok(text.includes(everyFile), where);
+  }
 });
 
 test('Start records a process identity: the process id with its command line or start time', () => {
