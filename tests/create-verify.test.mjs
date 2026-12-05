@@ -136,6 +136,15 @@ test('the UAT case judges quoted citations, port handling and LF scripts on a re
   assert.ok(judges.some((j) => /shell script/i.test(j) && /eol: lf/.test(j)), 'no judge for LF shell scripts');
 });
 
+test("the UAT case's citation judges cover every file in the verify skill's folder, script comments included", () => {
+  const uatCase = JSON.parse(readFileSync(join(uatSkillDir, 'cases/aw-create-verify.json'), 'utf8'));
+  const citationJudges = uatCase.assertions.filter((a) => a.judge && /citation/i.test(a.judge)).map((a) => a.judge);
+  assert.ok(citationJudges.length >= 2, 'no judges for citations');
+  for (const judge of citationJudges) {
+    assert.ok(judge.includes(scriptsToo), judge);
+  }
+});
+
 test('Diagnose and Drive use the ports Start took, so a moved app is not confused with what holds its port', () => {
   for (const text of [operation('Start'), templateStart]) assert.match(text, /Diagnose and Drive use those ports/i);
 });
