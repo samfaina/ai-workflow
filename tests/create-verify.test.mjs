@@ -47,6 +47,22 @@ test('step 4 re-reads every citation against its file before the commit', () => 
   assert.match(doneWhen(runItOnce), /every citation matched its file/i);
 });
 
+test('the citation rule and its re-read cover every file in the skill\'s folder, scripts included', () => {
+  const everyFile = /every file (in|of) (the|its|the skill's) (skill's )?folder/i;
+  const scriptsToo = /`SKILL\.md` and (each|every) (helper )?script alike, comments included/i;
+  for (const [where, text] of [
+    ['the rule', introduction],
+    ['step 3 Done when', doneWhen(writeTheSkill)],
+    ['step 4 re-read', textLine(runItOnce, 'Before the commit')],
+    ['step 4 Done when', doneWhen(runItOnce)],
+    ['the template', templateIntro],
+  ]) {
+    assert.match(text, everyFile, where);
+  }
+  assert.match(introduction, scriptsToo);
+  assert.match(templateIntro, scriptsToo);
+});
+
 test('Start records a process identity: the process id with its command line or start time', () => {
   for (const text of [operation('Start'), templateStart]) {
     assert.match(text, /process identity/i);

@@ -5,7 +5,7 @@ description: "Start, drive and observe <app>, the repo's real <kind of app>, to 
 
 # Verify <app>
 
-Start <app>, drive it the way a user does, observe what it does, and clean up. Written by `/aw-create-verify` from the repo; every command names its source, and every `file:line` citation quotes the text it cites, checked against that file. A result counts only when it was observed in the run that reports it: never infer one from the code or the tests.
+Start <app>, drive it the way a user does, observe what it does, and clean up. Written by `/aw-create-verify` from the repo; every command names its source, and every `file:line` citation quotes the text it cites, checked against that file. That holds in every file of the skill's folder, `SKILL.md` and each helper script alike, comments included. A result counts only when it was observed in the run that reports it: never infer one from the code or the tests.
 
 ## Start
 

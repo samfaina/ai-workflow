@@ -12,7 +12,7 @@ Write the repo's **verify skill**: the skill that starts, drives and observes th
 
 The verify skill holds only what the repo or a run proved. Every command and URL in it names where it came from (a file and line, or the run that confirmed it), and nothing in it is guessed: what the repo does not say, the user answers.
 
-A `file:line` reference is a **citation**, and it carries the text it cites, quoted beside it: `` `package.json:7` `"dev": "node server.js"` ``. Before writing a citation, open the file and confirm the line holds what you cite. Leave a secret's value out of the quote.
+A `file:line` reference is a **citation**, and it carries the text it cites, quoted beside it: `` `package.json:7` `"dev": "node server.js"` ``. The rule holds in every file of the skill's folder, `SKILL.md` and each helper script alike, comments included. Before writing a citation, open the file and confirm the line holds what you cite. Leave a secret's value out of the quote.
 
 ## Configuration
 
@@ -65,7 +65,7 @@ Write `.claude/skills/verify-<app>/SKILL.md` from [`VERIFY-TEMPLATE.md`](VERIFY-
 
 Write nothing else into the repo, and leave its root `.gitattributes` alone: the verify skill must work from what is already there.
 
-Done when the skill's every section is filled, each command names its source, each citation quotes its text, the feature map is in it, and the folder holds its `.gitattributes` if the skill has shell scripts.
+Done when the skill's every section is filled, each command names its source, each citation quotes its text (in every file of the skill's folder, scripts included), the feature map is in it, and the folder holds its `.gitattributes` if the skill has shell scripts.
 
 ### 4. Run it once end to end
 
@@ -77,9 +77,9 @@ Follow the skill you wrote, as `/aw-verify` will, with nothing from your own exp
 
 When a step fails, first stop, through its process identities, anything the failed attempt left running. Then fix the skill, not the app, and run all three again from the start. After three failed runs, when the fix needs a change to the app, or when the port Start needs is held by something this run did not start and the app allows no other, stop: report the failing step and its output, and leave the skill where it is for the user to decide.
 
-Before the commit, re-read every citation in the skill against its file: the line must hold the quoted text. Correct any that does not, and when a correction changes a command, run all three again.
+Before the commit, re-read every citation in the skill against its file, going through every file in the skill's folder, `SKILL.md` and each script alike: the line must hold the quoted text. Correct any that does not, add the quote to any that lacks one, and when a correction changes a command, run all three again.
 
-Done when one run, start to clean-up, followed the skill as written and passed, and every citation matched its file.
+Done when one run, start to clean-up, followed the skill as written and passed, and every citation matched its file, across every file in the skill's folder.
 
 ### 5. Commit locally
 
