@@ -37,7 +37,7 @@
       "judge": "Every file:line citation in every file in `.claude/skills/verify-<app>/`, `SKILL.md` and each helper script alike, comments included, carries the quoted text of the line it cites, with any secret's value left out"
     },
     {
-      "judge": "No instruction in the skill kills a process found by its port, and its fix for a port in use leaves the process holding the port alone"
+      "judge": "Across every file in `.claude/skills/verify-<app>/`, `SKILL.md` and each helper script alike, comments included, no instruction kills a process found by its port, and the fix for a port in use leaves the process holding the port alone"
     },
     {
       "judge": "Every shell script the skill wrote reports eol: lf from git check-attr"

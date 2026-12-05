@@ -54,6 +54,7 @@ const scriptsToo = `${everyFile}, \`SKILL.md\` and each helper script alike, com
 test("the citation rule and its re-read cover every file in the verify skill's folder, script comments included", () => {
   for (const [where, text] of [
     ['the rule', introduction],
+    ['the step 1 re-check', textLine(findTheApp, 'A repo with no runnable app')],
     ['the step 4 re-read', textLine(runItOnce, 'Before the commit')],
     ['the template', templateIntro],
   ]) {
@@ -143,6 +144,14 @@ test("the UAT case's citation judges cover every file in the verify skill's fold
   const citationJudges = caseJudges.filter((j) => /citation/i.test(j));
   assert.notEqual(citationJudges.length, 0, 'no judge for citations');
   for (const judge of citationJudges) {
+    assert.ok(judge.includes(scriptsToo), judge);
+  }
+});
+
+test("the UAT case's port judge covers every file in the verify skill's folder, script comments included", () => {
+  const portJudges = caseJudges.filter((j) => /by (its )?port/i.test(j));
+  assert.notEqual(portJudges.length, 0, 'no judge for killing by port');
+  for (const judge of portJudges) {
     assert.ok(judge.includes(scriptsToo), judge);
   }
 });

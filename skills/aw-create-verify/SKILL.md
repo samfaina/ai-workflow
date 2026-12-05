@@ -39,7 +39,7 @@ Whatever the access levels say, the agent never force-pushes (`--force`, `--forc
 
 Read the README, the project manifests (`package.json`, `pyproject.toml`, `Cargo.toml`, `go.mod`, a `Makefile`, `docker-compose.yml`, a `Procfile` and the like) and the CI workflows, and decide what the app is: a server or API, a web front end, a CLI, a desktop or mobile app, or a mix of these.
 
-A repo with no runnable app, such as a library, gets no verify skill: its tests are the evidence. Say so and stop. When `.claude/skills/verify-<app>/` already exists, read it: this run updates it in place, keeping what still holds. Re-check every citation it keeps against its file, in every file in the folder, scripts included, correcting a line that moved and adding the quote where one is missing.
+A repo with no runnable app, such as a library, gets no verify skill: its tests are the evidence. Say so and stop. When `.claude/skills/verify-<app>/` already exists, read it: this run updates it in place, keeping what still holds. Re-check every citation it keeps against its file, in every file in `.claude/skills/verify-<app>/`, `SKILL.md` and each helper script alike, comments included, correcting a line that moved and adding the quote where one is missing.
 
 Done when you can name the app, its kind and its `<app>` slug, or have said why the repo gets no verify skill.
 
