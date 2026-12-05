@@ -3,7 +3,7 @@
 // that reads or writes one goes through this module, so that a fix to how a
 // record is written reaches them all (#258).
 
-import { linkSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { linkSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 
 // The JSON in `file`. Throws when there is none or it does not parse.
 export const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'));
@@ -51,13 +51,23 @@ export function readJsonText(file) {
 // error, and a draft left behind that way is removed before the next write
 // from this process, since after an exclusive create it is a link to `file`,
 // and writing through it would write `file` in place.
+//
+// On Windows the exclusive create's draft is not removed but renamed onto
+// `file`, which leaves the record one name: a record whose second name was
+// removed is sometimes refused every later replace, with EPERM, for minutes,
+// as Windows Defender scans the draft while it is removed (#303). The rename
+// is made only while `file` is still the draft's file, so that a record
+// another process wrote in between is never overwritten.
 export function writeJson(file, value, { exclusive = false } = {}) {
   const draft = `${file}.${process.pid}.draft`;
   try {
     retried(() => rmSync(draft, { force: true }));
     writeFileSync(draft, jsonText(value));
-    if (exclusive) retried(() => linkSync(draft, file));
-    else retried(() => renameSync(draft, file));
+    if (!exclusive) retried(() => renameSync(draft, file));
+    else {
+      retried(() => linkSync(draft, file));
+      if (process.platform === 'win32' && sameFile(draft, file)) retried(() => renameSync(draft, file));
+    }
   } finally {
     try {
       retried(() => rmSync(draft, { force: true }));
@@ -73,9 +83,23 @@ export const jsonText = (value) => `${JSON.stringify(value, null, 2)}\n`;
 // Removes `file`, if it is there, tried again as a rename is on Windows.
 export const removeJson = (file) => retried(() => rmSync(file, { force: true }));
 
+// Whether the paths `a` and `b` name one file, as two links of it do.
+function sameFile(a, b) {
+  try {
+    const [one, other] = [statSync(a, { bigint: true }), statSync(b, { bigint: true })];
+    return one.dev === other.dev && one.ino === other.ino;
+  } catch {
+    return false;
+  }
+}
+
 // Runs `action`, a read, a link, a rename or a removal. On Windows one is
 // refused for a moment while another process has the file open or is
-// removing it, so it is tried again.
+// removing it, so it is tried again, 50 times 20 ms apart: about a second,
+// and a second and a half under the load of the full test suite (#303). A
+// refusal that outlasts them is not one of a moment: the one #303 traced,
+// which writeJson's exclusive create now avoids, lasted minutes, so trying
+// for longer would not help.
 function retried(action) {
   for (let attempt = 1; ; attempt += 1) {
     try {
