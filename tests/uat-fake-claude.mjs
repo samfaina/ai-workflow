@@ -71,7 +71,10 @@
 // call the next entry of `judgements`, whose key must be the kind of call the
 // prompt's first line names. A turn with `error` ends in that error after its
 // tools ran. A turn with `waitFor`, a file's path, lasts after its tools ran
-// until that file exists, as a long model call would. A turn's `rateLimit` is `{ status?, five_hour?, seven_day? }`,
+// until that file exists, as a long model call would: once it has taken the
+// turn and begins that wait, it appends `{ at, waitFor }` to waits.jsonl
+// beside the script, so that a test acts on a session that is waiting, not on
+// one that is still starting (#311). A turn's `rateLimit` is `{ status?, five_hour?, seven_day? }`,
 // each window `{ utilization, resetsIn }`, `resetsIn` being the seconds from
 // now its `resetsAt` lies. `{{CWD}}` in a tool's input becomes the session's
 // working directory. Every call is appended to calls.jsonl beside the script,
@@ -227,7 +230,10 @@ for (const [index, tool] of (turn.tools ?? []).entries()) {
   }
 }
 host?.close();
-if (turn.waitFor !== undefined) while (!existsSync(turn.waitFor)) await new Promise((resolve) => setTimeout(resolve, 50));
+if (turn.waitFor !== undefined) {
+  appendFileSync(join(dirname(scriptFile), 'waits.jsonl'), `${JSON.stringify({ at: now(), waitFor: turn.waitFor })}\n`);
+  while (!existsSync(turn.waitFor)) await new Promise((resolve) => setTimeout(resolve, 50));
+}
 
 if (stopped !== null) {
   emit({ type: 'result', subtype: 'success', is_error: false, result: '', session_id: sessionId, permission_denials: denials });
