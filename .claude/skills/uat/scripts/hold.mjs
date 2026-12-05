@@ -24,7 +24,9 @@ import { createHash } from 'node:crypto';
 import { jsonText, parseJsonOrNull, readJsonText, removeJson, writeJson } from './json-file.mjs';
 
 // How long a claim holds, in milliseconds: far longer than the read and the
-// write it is made for, which take a second at most even on Windows.
+// write it is made for. Even on Windows, where json-file.mjs tries a refused
+// write again, a write takes about a second and a half at most, under the load
+// of the full test suite, before it gives up (#303).
 const CLAIM_LIFETIME = 60_000;
 
 // Whether the process `pid` is alive. Signal 0 only tests it, and EPERM

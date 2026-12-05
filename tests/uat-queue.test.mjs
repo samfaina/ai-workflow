@@ -211,6 +211,50 @@ test('a queue started with a hold handed to it is refused while queue.json names
   assert.deepEqual(claude.sessions(), []);
 });
 
+// Only Windows refuses to replace a file another process has open, so only
+// there can a test make the write of a take-over fail (#303).
+const onlyOnWindows = { skip: process.platform !== 'win32' && 'only Windows refuses to replace a file another process has open' };
+
+test('a take-over of a stale hold whose write Windows refuses, as while another process has queue.json open, ends in the queue\'s usual refusal, and leaves the hold as it was, with no claim or draft', onlyOnWindows, async (t) => {
+  const kit = makeQueueKit(t, [caseFile('a', { order: 1 })]);
+  const { claude, env } = queueEnv(kit, { turns: [], judgements: [] });
+  const hold = join(kit.target, 'queue.json');
+  // A process that has exited, so its pid names no live process.
+  const ended = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' });
+  const stale = JSON.stringify({ pid: Number(ended.stdout), startedAt: '2026-01-01T09:00:00.000Z' });
+  writeFileSync(hold, stale);
+  const lock = await openedElsewhere(t, hold);
+
+  const refused = queue(kit, env);
+  await lock.close();
+
+  assert.equal(refused.status, 1, refused.report);
+  assert.equal(refused.output?.status, 'refused', refused.report);
+  assert.match(refused.output.message, /the write of the hold on .* was refused \((EPERM|EACCES|EBUSY)\)/);
+  assert.equal(readFileSync(hold, 'utf8'), stale, 'the stale hold is left as it was');
+  assert.deepEqual(readdirSync(kit.target), ['queue.json'], 'no claim or draft is left');
+  assert.deepEqual(claude.sessions(), []);
+});
+
+// Has `file` open in another process, a PowerShell, which lets others read it
+// but not replace or remove it, until `close()`, which resolves once that
+// process has ended.
+async function openedElsewhere(t, file) {
+  const open = "$file = [IO.File]::Open($env:LOCKED, 'Open', 'Read', 'Read'); 'open'; [Console]::In.ReadToEnd() | Out-Null; $file.Close()";
+  const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', open], { env: { ...process.env, LOCKED: file }, stdio: ['pipe', 'pipe', 'inherit'] });
+  const exited = new Promise((resolve) => child.once('exit', resolve));
+  const close = () => {
+    child.stdin.end();
+    return exited;
+  };
+  t.after(close);
+  await new Promise((resolve, reject) => {
+    child.stdout.once('data', resolve);
+    exited.then(() => reject(new Error(`PowerShell ended before it opened ${file}`)));
+  });
+  return { close };
+}
+
 // Resolves once `ready()` holds, checking every 50 ms for up to a minute.
 async function until(ready, what) {
   for (const started = Date.now(); !ready(); await new Promise((resolve) => setTimeout(resolve, 50))) {

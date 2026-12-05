@@ -1433,8 +1433,19 @@ function launchedRunsAlive(target) {
 // while it still names the board, so that no run starts before the queue
 // holds UAT_TARGET itself. `again` says what to do once the holder ends.
 // Returns the hold: its `record`, `holds()` and `release()`.
+//
+// A write of the hold that Windows still refuses once it is tried again, as
+// it does while another process has queue.json open (#303), is a refusal like
+// the others, not a crash: takeHold leaves no claim and no draft behind.
 function holdTarget(target, { again = 'run queue again once it ends', handed = null } = {}) {
-  const hold = takeHold(join(target, QUEUE_FILE), { now, handed });
+  const file = join(target, QUEUE_FILE);
+  let hold;
+  try {
+    hold = takeHold(file, { now, handed });
+  } catch (error) {
+    if (!['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) throw error;
+    throw new Refused(`the write of the hold on ${target}, ${file}, was refused (${error.code}), as Windows refuses one while another process has that file open: ${again}`);
+  }
   if (hold.held) return hold;
   if (hold.holder) throw new Refused(`another UAT queue is under way in ${target} (process ${hold.holder.pid}, started at ${hold.holder.startedAt}): ${again}`);
   throw new Refused(`another UAT queue started in ${target} at the same moment: ${again}`);
