@@ -1,6 +1,8 @@
 // Helpers shared by the UAT tests: synthetic session-log entries, a fake
-// Claude Code config folder, and steps for the reader to look at. Not a test
-// file itself. No real session log is ever committed.
+// Claude Code config folder, steps for the reader to look at, the fakes and
+// kits the driver and the queue run against, and the bounded start of a
+// process a test waits for. Not a test file itself. No real session log is
+// ever committed.
 
 import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -126,10 +128,77 @@ export function startWatch(step, ...args) {
   });
 }
 
+// The longest a process a UAT test starts may run: well above the slowest
+// healthy one, a queue of about 12 s on Windows CI, and well below the CI
+// job's limit, so that a hang fails its test in minutes and names itself
+// (#311).
+export const PROCESS_LIMIT_MS = 2 * 60_000;
+
+// Kills `child` and every process it started, as a crash or a closed terminal
+// would. On POSIX it reaches what the child started only when the child was
+// started detached, as the leader of a process group of its own, and then
+// does even once the child itself has exited. On Windows taskkill finds them
+// only through a child still running.
+export function killTree(child) {
+  if (process.platform === 'win32') {
+    if (child.exitCode === null && child.signalCode === null) spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', timeout: 30_000 });
+    return;
+  }
+  try {
+    process.kill(-child.pid, 'SIGKILL');
+  } catch {
+    // No such group: the child was not started detached, or it and all it started have ended.
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+  }
+}
+
+// Starts `command` with `args` as a process a test waits for, for up to
+// `limit` ms. `exited` resolves with its exit `status`, `signal`, `stdout` and
+// `stderr` once it has ended and its output closed. Past `limit` it is killed
+// with every process it started, and `exited` rejects with an error that says
+// it did not exit in time and names its command line, so that the hang fails
+// that test alone and is never read as an exit status. `input` goes to its
+// stdin; `stdin: 'pipe'` keeps its stdin open for the test to write.
+export function startBounded(command, args, { input, stdin = input === undefined ? 'ignore' : 'pipe', limit = PROCESS_LIMIT_MS, ...options } = {}) {
+  // On POSIX a group of its own, so that killTree reaches what it starts.
+  const child = spawn(command, args, { ...options, stdio: [stdin, 'pipe', 'pipe'], detached: process.platform !== 'win32' });
+  let stdout = '';
+  let stderr = '';
+  child.stdout.setEncoding('utf8').on('data', (chunk) => (stdout += chunk));
+  child.stderr.setEncoding('utf8').on('data', (chunk) => (stderr += chunk));
+  if (input !== undefined) child.stdin.end(input);
+  const exited = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      killTree(child);
+      reject(new Error(`\`${[command, ...args].join(' ')}\` did not exit within ${limit / 1000} s, so the test killed it and every process it started`));
+    }, limit);
+    child.once('error', (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.once('close', (status, signal) => {
+      clearTimeout(timer);
+      resolve({ status, signal, stdout, stderr });
+    });
+  });
+  // A test that has not awaited it yet still sees the rejection when it does,
+  // and one that never does is not failed by it as an unhandled rejection.
+  exited.catch(() => {});
+  return { child, exited };
+}
+
+// Resolves once `ready()` holds, checking every 50 ms for up to a minute.
+export async function until(ready, what) {
+  for (const started = Date.now(); !ready(); await new Promise((resolve) => setTimeout(resolve, 50))) {
+    if (Date.now() - started > 60_000) throw new Error(`timed out waiting for ${what}`);
+  }
+}
+
 // A trailing object holds environment variables for that one call.
 export function git(dir, ...args) {
   const env = typeof args.at(-1) === 'object' ? args.pop() : {};
-  const result = spawnSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { encoding: 'utf8', env: { ...process.env, ...env } });
+  const result = spawnSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { encoding: 'utf8', env: { ...process.env, ...env }, timeout: PROCESS_LIMIT_MS });
+  if (result.error?.code === 'ETIMEDOUT') throw new Error(`git ${args.join(' ')} did not exit within ${PROCESS_LIMIT_MS / 1000} s`);
   if (result.status !== 0) throw new Error(`git ${args.join(' ')}: ${result.stderr}`);
   return result.stdout.trim();
 }
@@ -210,6 +279,10 @@ export function fakeClaude({ root, clock }, script) {
     liveness: () => calls().filter(isLiveness),
     sessions: () => calls().filter((call) => call.args.includes('stream-json') && !isLiveness(call)),
     judgements: () => calls().filter((call) => !call.args.includes('stream-json')),
+    // The turns with `waitFor` that the fake has taken and begun to wait in,
+    // `{ at, waitFor }` each, in order: a session counts in sessions() as soon
+    // as its call is logged, before it takes its turn.
+    waits: () => jsonLinesOf(join(dir, 'waits.jsonl')),
   };
 }
 
@@ -275,7 +348,7 @@ export function makeQueueKit(t, cases) {
   git(dir, 'add', '-A');
   git(dir, 'commit', '-q', '-m', 'kit');
   const origin = join(root, 'origin.git');
-  spawnSync('git', ['init', '-q', '--bare', '-b', 'main', origin]);
+  git(root, 'init', '-q', '--bare', '-b', 'main', origin);
   git(dir, 'remote', 'add', 'origin', origin);
   git(dir, 'push', '-q', 'origin', 'main');
   const { source } = makeSource(root);
@@ -297,7 +370,7 @@ export function makeQueueKit(t, cases) {
 export function makeSource(root) {
   const source = join(root, 'source');
   mkdirSync(source);
-  spawnSync('git', ['init', '-q', '-b', 'main', source]);
+  git(source, 'init', '-q', '-b', 'main');
   writeFileSync(join(source, 'README.md'), 'hello\n');
   writeFileSync(join(source, '.gitignore'), '.aw/\n');
   git(source, 'add', '-A');
