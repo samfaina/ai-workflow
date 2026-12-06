@@ -14,7 +14,7 @@ One JSON file per **UAT case** in `cases/`, named `<id>.json`. `tests/uat-cases.
 | `cleanup` | Optional. Shell lines like `shell`, written for `pwsh` (PowerShell 7.3 or later), which `run.mjs auto` runs in one `pwsh` session in the working copy once the step is graded, whether it passed or not, so that the case leaves the scratch repo as later runs expect. `{{STARTED}}` becomes the step's start time, in UTC to the second (`2026-01-31T09:00:00Z`), so that a line can find what the step created. A cleanup closes what the step created and never deletes it, so the evidence stays. A cleanup that fails stops the run, with the step's result recorded. |
 | `command` | What the person types in Claude Code. `{{RUN}}` becomes the run folder. |
 | `answers` | `{ "when", "intent", "reason" }` for each question the agent may ask. `drift: true` marks one added during a run. |
-| `turns` | `{ "intent", "reason", "assertions"? }` for each follow-up message, in order. |
+| `turns` | `{ "intent", "reason", "assertions"? }` for each follow-up message, in order. A turn's `assertions` are checked when the turn ends, and hold no `judge` criterion, since only the case's own are graded: put it in the case's `assertions`. |
 | `assertions` | Checked by `check` at the end of the step. |
 | `assisted` | Optional. A non-empty string giving the reason the case only runs with a person, such as checks that depend on what the terminal shows. It makes the case an **Assisted UAT case**, which `run.mjs auto` skips with that reason, so it stays due. |
 

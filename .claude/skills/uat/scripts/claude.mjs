@@ -94,7 +94,10 @@ export class RefusedTwice extends Refused {
 // `accept` returns why a value is refused, or null. A refused value is asked
 // again once, with the refusal and then `retry`, and refused twice it stops
 // with RefusedTwice. Only the grade gets tools, to read the working copy and,
-// in the step folder, the session logs its prompt names.
+// in the step folder, the session logs its prompt names. A reply names what it
+// answers by the number its prompt gives it, never by copying its text, by
+// docs/adr/0020-uat-judgements-name-things-by-number.md: an `accept` that
+// compares copied text is the exception that ADR names.
 export function judgement(step, kind, prompt, accept, { retry = '' } = {}) {
   const grade = kind === 'grade';
   const args = ['-p', '--model', step.judgeModel, '--output-format', 'json', '--no-session-persistence', '--tools', grade ? 'Read,Grep,Glob' : ''];

@@ -28,7 +28,7 @@ In an unattended run you also get the permission host's log, each permission pro
 
 ### Clarity
 
-Every text written for review must make sense to someone who does not know the kit: a case's `line`, each criterion's evidence, the review of a run and the batch's results comment. Each says what the skill is for, what was expected and what happened, and leaves no internal identifier unexplained, such as an `AC-n`, a short commit or "condition 3".
+Every text written for review must make sense to someone who does not know the kit: a case's `line`, each criterion's evidence, the review of a run and the batch's results comment. Each says what the skill is for, what was expected and what happened, and leaves no internal identifier unexplained, such as an `AC-n`, a short commit or "condition 3". A refusal of grades is read in review too, since the evidence quotes it when a grade is refused twice: it names each `judge` criterion by the case's text beside its number.
 
 ## The grades file
 
@@ -46,6 +46,6 @@ Every text written for review must make sense to someone who does not know the k
 - `judge`: one entry per criterion, with `id`, the criterion's number, its result, one of `pass`, `fail` or `not_proven`, and evidence. The number names the criterion, so the entry does not give its text: the result records each criterion under the case's own text.
 - `findings`: one entry per problem, `kind` set to `skill` or `environment` by the sort above.
 
-`record` refuses a verdict outside the table, a missing `line`, a `judge` that leaves a criterion's number out, gives one twice or gives one the case does not have, naming every such number in one refusal, and a criterion without evidence. It refuses a Pass with anything failing: an assertion that failed, a turn with assertions that was never checked, or a criterion whose result is not `pass`.
+`record` refuses a verdict outside the table, a missing `line`, a `judge` that leaves a criterion's number out, gives one twice or gives one the case does not have, naming each such criterion by its number and the case's text in one refusal, and a criterion without evidence. It refuses a Pass with anything failing: an assertion that failed, a turn with assertions that was never checked, or a criterion whose result is not `pass`.
 
 In an unattended run, grades refused are asked for again once, with the refusal. When the grader's reply is refused twice, for any reason, the driver records the step as `Not proven` and goes on to the next case: its `line` says the grade was refused twice, each `judge` criterion is `not_proven` with evidence that names the refusal, and an environment finding quotes the last refusal and the verdict the refused grade gave. The refused replies stay in the step folder, in `refused-grades.json`. Such a step needs a look in the morning review. A grade judgement call that fails, rather than a reply refused, stops the run. `regrade` records nothing, so a grade it gets refused twice ends it with the refusal and records no fallback.
