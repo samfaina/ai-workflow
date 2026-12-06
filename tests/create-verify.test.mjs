@@ -129,7 +129,10 @@ test('a skill that writes shell scripts gets a .gitattributes in its own folder 
   assert.match(doneWhen(writeTheSkill), /\.gitattributes/);
 });
 
-// The judge criteria of the UAT case that grades a real run.
+// The judge criteria of the UAT case that grades a real run. They name the
+// folder in words, not as `verify-<app>`: the grader copies each criterion back
+// word for word, and a placeholder tempts it to fill in the app's name.
+const caseScope = "every file in the verify skill's folder under `.claude/skills/`, `SKILL.md` and each helper script alike, comments included";
 const caseJudges = JSON.parse(readFileSync(join(uatSkillDir, 'cases/aw-create-verify.json'), 'utf8'))
   .assertions.filter((a) => a.judge)
   .map((a) => a.judge);
@@ -144,7 +147,7 @@ test("the UAT case's citation judges cover every file in the verify skill's fold
   const citationJudges = caseJudges.filter((j) => /citation/i.test(j));
   assert.notEqual(citationJudges.length, 0, 'no judge for citations');
   for (const judge of citationJudges) {
-    assert.ok(judge.includes(scriptsToo), judge);
+    assert.ok(judge.includes(caseScope), judge);
   }
 });
 
@@ -152,7 +155,7 @@ test("the UAT case's port judge covers every file in the verify skill's folder, 
   const portJudges = caseJudges.filter((j) => /by (its )?port/i.test(j));
   assert.notEqual(portJudges.length, 0, 'no judge for killing by port');
   for (const judge of portJudges) {
-    assert.ok(judge.includes(scriptsToo), judge);
+    assert.ok(judge.includes(caseScope), judge);
   }
 });
 

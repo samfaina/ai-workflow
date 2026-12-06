@@ -116,6 +116,15 @@ test('the GitHub write of aw-wayfinder closes, in its cleanup, the issues the st
   assert.doesNotMatch(cleanup, /gh issue delete/, 'the evidence stays');
 });
 
+test('no judge criterion holds a placeholder, since the grade must give it back word for word', () => {
+  const judges = cases.flatMap((c) => [...c.assertions, ...(c.turns ?? []).flatMap((t) => t.assertions ?? [])]
+    .filter((a) => a.judge)
+    .map((a) => `${c.id}: ${a.judge}`));
+  assert.notEqual(judges.length, 0);
+  for (const judge of judges) assert.doesNotMatch(judge, /<[\w-]+>/, judge);
+  assert.match(readFileSync(join(skillDir, 'CASE-FORMAT.md'), 'utf8'), /Write it with no placeholder/);
+});
+
 test('each case starts from a restore point or continues an earlier session', () => {
   for (const c of cases) {
     assert.ok(Boolean(c.from) !== Boolean(c.continues), `${c.id}: needs exactly one of from and continues`);

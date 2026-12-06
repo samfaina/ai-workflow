@@ -48,4 +48,4 @@ A case can write to GitHub in an unattended run, but only on the scratch repo: t
 - `{ "run": command, "exit": 0, "stdout": regex }` runs in the working copy. `{{KIT}}` becomes this repo's root.
 - `{ "file": path, "matches": regex, "count": n }` or `{ "file": path, "exists": false }`. `count` is optional and requires exactly that many matches. A `*` in the last segment takes the last file in name order.
 - `{ "file": path, "frontmatter": { "status": "draft" } }`.
-- `{ "judge": criterion }` is graded by the conductor, by the rules in [GRADING.md](GRADING.md).
+- `{ "judge": criterion }` is graded by the conductor, by the rules in [GRADING.md](GRADING.md). Write it with no placeholder, such as `verify-<app>`: the grade gives each criterion back word for word and is refused when one differs, and a placeholder tempts the grader to fill it in. Name what it stands for in words instead.
