@@ -87,7 +87,7 @@ import { CUT_OFF, cutOffAt, now, STOP_REASONS, stopReason } from './clock.mjs';
 import { CLOSING_FILE, closeStep } from './closing.mjs';
 import { auto, needsGitHub, PAUSE_FILE, QUOTA_STOPS, requirePwsh, thresholdsOf } from './driver.mjs';
 import { caseFileOf, fingerprint, fixtureFile, readCase, skillFolderOf } from './fingerprint.mjs';
-import { assertionResultsOf, SKIPPED, validateGrades } from './grades.mjs';
+import { assertionResultsOf, judgeCriteria, SKIPPED, validateGrades } from './grades.mjs';
 import { alive, holderOf, takeHold } from './hold.mjs';
 import { readJson, readJsonOrNull, writeJson } from './json-file.mjs';
 import { LAUNCH_FILE, launchAuto, launchDetached, LOG_FILE, readLog } from './launch.mjs';
@@ -448,7 +448,7 @@ function check(options) {
     results,
     passed: results.filter((r) => r.ok).length,
     failed: results.filter((r) => !r.ok).length,
-    judge: assertions.filter((a) => a.judge).map((a) => a.judge),
+    judge: judgeCriteria(assertions),
   });
 }
 
@@ -456,11 +456,11 @@ function record(options) {
   const runDir = resolve(options.run);
   const state = loadState(runDir);
   const { id, stepDir, step, uatCase } = currentStep(runDir, state);
-  const grades = readJson(options.grades);
+  const reply = readJson(options.grades);
   const checks = loadChecks(stepDir);
   if (!checks.final) throw new Refused('run check before record');
   const assertionResults = assertionResultsOf(checks);
-  validateGrades(grades, uatCase, assertionResults, checks);
+  const grades = validateGrades(reply, uatCase, assertionResults, checks);
 
   const keepsPoint = grades.verdict === 'Pass' || options['keep-point'] === 'yes';
   if (keepsPoint) savePoint(runDir, state, id, step.workdir);
@@ -469,7 +469,7 @@ function record(options) {
   // What the case was and which kit ran it, as the ledger records them: a run
   // resumed after its case files or the kit checkout moved reads them anew.
   const ran = { fingerprint: fingerprint(state.casesDir, id), kitCommit: git(kitRoot, ['rev-parse', 'HEAD']) };
-  const result = { case: id, verdict: grades.verdict, line: grades.line, assertions: assertionResults, judge: grades.judge ?? [], findings, point: keepsPoint, ...ran };
+  const result = { case: id, verdict: grades.verdict, line: grades.line, assertions: assertionResults, judge: grades.judge, findings, point: keepsPoint, ...ran };
   mkdirSync(join(runDir, 'results'), { recursive: true });
   writeJson(paths(runDir).result(id), result);
   state.results[id] = { verdict: grades.verdict, line: grades.line };

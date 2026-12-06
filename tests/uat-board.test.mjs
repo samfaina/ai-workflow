@@ -1062,10 +1062,10 @@ test('the review holds each unreviewed run that closes here, newest first, each 
   await fixtureRun(kit, 'run-a', [
     { case: 'clean', grades: passing('README.md still says hello.') },
     { case: 'uncited', grades: passing('The skill explained itself.', [
-      { criterion: explains, result: 'pass', evidence: 'it looked right' },
-      { criterion: names, result: 'pass', evidence: 'docs/notes.md holds the note, at no line named' },
-      { criterion: quotes, result: 'pass', evidence: 'the plan looked "fine"' },
-      { criterion: builds, result: 'pass', evidence: 'the target is in `Makefile`' },
+      { id: 1, result: 'pass', evidence: 'it looked right' },
+      { id: 2, result: 'pass', evidence: 'docs/notes.md holds the note, at no line named' },
+      { id: 3, result: 'pass', evidence: 'the plan looked "fine"' },
+      { id: 4, result: 'pass', evidence: 'the target is in `Makefile`' },
     ]) },
     { case: 'failed', grades: { verdict: 'Fail', line: 'The skill never wrote missing.md.', judge: [], findings: [{ kind: 'skill', text: 'the skill stops before it writes' }, { kind: 'environment', text: 'the clone was slow' }] } },
     { case: 'drifted', drift: true, grades: passing('Done, after a question the case did not hold.') },
@@ -1073,11 +1073,11 @@ test('the review holds each unreviewed run that closes here, newest first, each 
   await fixtureRun(kit, 'run-b', [
     { case: 'reset', reset: true, grades: passing('Done on its second try.') },
     { case: 'cited', grades: passing('The skill said what it changed.', [
-      { criterion: explains, result: 'pass', evidence: 'its last message says "I will add a note to README.md"' },
-      { criterion: names, result: 'pass', evidence: 'docs/notes.md:3 holds the note it wrote' },
-      { criterion: runs, result: 'pass', evidence: 'the check printed `ok 3 tests`' },
-      { criterion: quotes, result: 'pass', evidence: 'the plan opens “Add a note first”' },
-      { criterion: builds, result: 'pass', evidence: 'Makefile:12 holds the new target' },
+      { id: 1, result: 'pass', evidence: 'its last message says "I will add a note to README.md"' },
+      { id: 2, result: 'pass', evidence: 'docs/notes.md:3 holds the note it wrote' },
+      { id: 3, result: 'pass', evidence: 'the check printed `ok 3 tests`' },
+      { id: 4, result: 'pass', evidence: 'the plan opens “Add a note first”' },
+      { id: 5, result: 'pass', evidence: 'Makefile:12 holds the new target' },
     ]) },
     { case: 'skipped', skip: 'An assisted case, which only runs with a person.' },
   ], { script, launch: { by: 'board', ref: 'feature/x', commit: kit.originMain(), pid: 0, startedAt: '2026-01-01T00:00:00.000Z', endedAt: '2026-01-01T01:00:00.000Z', exit: 0 } });

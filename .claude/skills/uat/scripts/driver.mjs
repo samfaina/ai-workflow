@@ -53,7 +53,7 @@ import { asJson, claude, claudeCommand, judgement, RefusedTwice, section, tail }
 import { now, STOP_REASONS, stopReason } from './clock.mjs';
 import { readCase } from './fingerprint.mjs';
 import { githubRepo } from './github-repo.mjs';
-import { assertionResultsOf, failedAssertions, uncheckedTurns, VERDICTS } from './grades.mjs';
+import { assertionResultsOf, failedAssertions, judgeCriteria, uncheckedTurns, VERDICTS } from './grades.mjs';
 import { readJson, writeJson } from './json-file.mjs';
 import { Refused } from './refused.mjs';
 import { callsOf } from './shell-commands.mjs';
@@ -542,6 +542,15 @@ function passRuledOut(uatCase, checks) {
   return [section('What rules out a Pass', `These checks of the step did not pass, so its verdict cannot be a Pass: give Fail or Not proven, as the table in the rules below says.\n\n${listed}`)];
 }
 
+// The case's `judge` criteria, each with the number its grade names it by,
+// as GRADING.md asks: none when the case has none.
+function criteriaToGrade(uatCase) {
+  const criteria = judgeCriteria(uatCase.assertions);
+  if (criteria.length === 0) return [];
+  const listed = criteria.map(({ id, criterion }) => `${id}. ${criterion}`).join('\n');
+  return [section('The criteria to grade', `${listed}\n\nGive each one entry in \`judge\`, with its number as \`id\`, by the rules above.`)];
+}
+
 // `movedOn` names the later cases of the run that continued in the step's
 // working copy since the step ended, as a regrade finds them: the prompt says
 // that the working copy holds their changes too.
@@ -564,6 +573,7 @@ function gradePrompt(step, ended, checks, summary, movedOn = []) {
     ...passRuledOut(step.uatCase, checks),
     section('Rules (GRADING.md)', readFileSync(join(skillDir, 'GRADING.md'), 'utf8')),
     section('The case', asJson(step.uatCase)),
+    ...criteriaToGrade(step.uatCase),
     section('How the step ended', ended),
     section('Assertion results', asJson(checks)),
     section('Step summary (reader.mjs summary)', asJson(summary)),
@@ -629,7 +639,8 @@ function denialRefusal(grades, denials) {
 // turnsRun }`, how it ended and its checks.json. Grades with a denial the case
 // did not expect are refused as denialRefusal says, and the rest go to
 // `accept`, which returns why it refuses them, or null. Returns the grades
-// accepted. The UAT driver grades each step through it, and `regrade` a
+// accepted, as the reply gave them: each `judge` entry by its number, which
+// `accept` reads against the case. The UAT driver grades each step through it, and `regrade` a
 // finished one again, with the later cases that moved its working copy on.
 export function gradeStep(step, { ended, checks, accept, movedOn = [] }) {
   const summary = readerMjs('summary', step.stepDir);
@@ -650,9 +661,7 @@ function fallbackGrades(uatCase, refusedTwice) {
   return {
     verdict: 'Not proven',
     line: `${uatCase.title}: the grader's grade of this step was refused twice, so nothing checked what the case expects, and the UAT driver recorded it as Not proven for a person to grade by hand.`,
-    judge: (uatCase.assertions ?? [])
-      .filter((assertion) => assertion.judge)
-      .map(({ judge }) => ({ criterion: judge, result: 'not_proven', evidence: `Not graded: the grader's grade was refused twice, the last time because "${refusal}"` })),
+    judge: judgeCriteria(uatCase.assertions).map(({ id }) => ({ id, result: 'not_proven', evidence: `Not graded: the grader's grade was refused twice, the last time because "${refusal}"` })),
     findings: [
       {
         kind: 'environment',

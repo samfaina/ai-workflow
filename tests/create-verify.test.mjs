@@ -130,8 +130,8 @@ test('a skill that writes shell scripts gets a .gitattributes in its own folder 
 });
 
 // The judge criteria of the UAT case that grades a real run. They name the
-// folder in words, not as `verify-<app>`: the grader copies each criterion back
-// word for word, and a placeholder tempts it to fill in the app's name.
+// folder in words, not as `verify-<app>`: neither a reader nor the grader can
+// tell what the placeholder stands for.
 const caseScope = "every file in the verify skill's folder under `.claude/skills/`, `SKILL.md` and each helper script alike, comments included";
 const caseJudges = JSON.parse(readFileSync(join(uatSkillDir, 'cases/aw-create-verify.json'), 'utf8'))
   .assertions.filter((a) => a.judge)

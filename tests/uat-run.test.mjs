@@ -135,7 +135,7 @@ test('check runs shell, file and frontmatter assertions in the working copy and 
   assert.equal(status, 0);
   assert.deepEqual(output.results.map((r) => [r.name, r.ok]), CHECKS.map((c) => [c.name, true]));
   assert.equal(output.failed, 0);
-  assert.deepEqual(output.judge, ['Asked only what the code could not answer']);
+  assert.deepEqual(output.judge, [{ id: 1, criterion: 'Asked only what the code could not answer' }]);
 });
 
 test('check reports what failed and why, without stopping at the first', (t) => {
@@ -283,28 +283,69 @@ test('record refuses a Pass while a turn\'s assertion failed', (t) => {
   assert.equal(record(run, pass()).status, 1);
 });
 
-test('record refuses without a check, and with a judge criterion left ungraded', (t) => {
+// A case with three `judge` criteria, numbered 1 to 3 in the case's order,
+// with an assertion that is not one between the first two.
+const CRITERIA = ['Criterion A', 'Criterion B', 'Criterion C'];
+const threeCriteria = () => caseFile('c1', { assertions: [{ judge: CRITERIA[0] }, { name: 'readme', file: 'README.md' }, { judge: CRITERIA[1] }, { judge: CRITERIA[2] }] });
+const graded = (id, extra = {}) => ({ id, result: 'pass', evidence: `"seen in turn ${id}"`, ...extra });
+
+test("record refuses without a check, and with a judge criterion left ungraded or without evidence, naming its number and the case's text", (t) => {
   const run = makeRun(t, [caseFile('c1', { assertions: [{ judge: 'Criterion A' }] })]);
   run.cli('next');
   assert.match(record(run, pass()).output.message, /check/);
 
   run.cli('check');
-  assert.match(record(run, pass()).output.message, /Criterion A/);
-  assert.match(record(run, pass({ judge: [{ criterion: 'Criterion A', result: 'pass', evidence: '' }] })).output.message, /evidence/);
+  assert.equal(record(run, pass()).output.message, 'judge criteria not graded: 1');
+  assert.equal(record(run, pass({ judge: [graded(1, { evidence: '' })] })).output.message, 'no evidence for criterion 1: Criterion A');
 
-  const graded = record(run, pass({ judge: [{ criterion: 'Criterion A', result: 'pass', evidence: 'asked one question, cited at line 4' }] }));
-  assert.equal(graded.status, 0, graded.stdout);
+  const accepted = record(run, pass({ judge: [graded(1)] }));
+  assert.equal(accepted.status, 0, accepted.stdout);
 });
 
-test('a Not proven verdict cannot hide behind a Pass from the judge', (t) => {
+test("record takes each judge criterion by its number, whatever text the grade gives, and saves the case's own text", (t) => {
+  const run = makeRun(t, [threeCriteria()]);
+  run.cli('next');
+  run.cli('check');
+
+  const reworded = [graded(3, { criterion: 'Criterion C, in other words' }), graded(1, { criterion: 'Criterion verify-api' }), graded(2)];
+  const accepted = record(run, pass({ judge: reworded }));
+  assert.equal(accepted.status, 0, accepted.stdout);
+
+  const saved = JSON.parse(readFileSync(join(run.runDir, 'results', 'c1.json'), 'utf8'));
+  assert.deepEqual(saved.judge, [
+    { criterion: 'Criterion A', result: 'pass', evidence: '"seen in turn 1"' },
+    { criterion: 'Criterion B', result: 'pass', evidence: '"seen in turn 2"' },
+    { criterion: 'Criterion C', result: 'pass', evidence: '"seen in turn 3"' },
+  ]);
+});
+
+test('record refuses a judge list that leaves a number out, gives one twice or gives one the case does not have, naming every such number at once', (t) => {
+  const run = makeRun(t, [threeCriteria()]);
+  run.cli('next');
+  run.cli('check');
+  const refusal = (judge) => record(run, pass({ judge })).output.message;
+
+  assert.equal(refusal([graded(1), graded(3)]), 'judge criteria not graded: 2');
+  assert.equal(refusal([graded(1), graded(2), graded(2), graded(3)]), 'judge criteria graded twice: 2');
+  assert.equal(refusal([graded(1), graded(2), graded(3), graded(7)]), 'judge criteria not in the case: 7');
+  assert.equal(refusal([graded(1), graded(2), graded(3), graded(7), graded(7)]), 'judge criteria not in the case: 7');
+  assert.equal(refusal({ 1: graded(1) }), 'judge must be a list: one entry per criterion, each with its number as id');
+  assert.equal(refusal([graded(1), graded(1), graded(7), graded(0)]), 'judge criteria not graded: 2, 3; graded twice: 1; not in the case: 7, 0');
+  assert.equal(refusal([graded(1), graded(2), { criterion: 'Criterion C', result: 'pass', evidence: '"seen"' }]), 'judge criteria not graded: 3; not in the case: an entry with no id');
+  assert.equal(existsSync(join(run.runDir, 'results', 'c1.json')), false, 'nothing was recorded');
+});
+
+test("a Not proven verdict cannot hide behind a Pass from the judge, and the refusal names the criterion by the case's text", (t) => {
   const run = makeRun(t, [caseFile('c1', { assertions: [{ judge: 'Criterion A' }] })]);
   run.cli('next');
   run.cli('check');
 
-  const graded = { criterion: 'Criterion A', result: 'not_proven', evidence: 'the path never ran' };
+  const unproven = graded(1, { result: 'not_proven', evidence: 'the path never ran', criterion: 'Criterion A, reworded' });
 
-  assert.equal(record(run, pass({ judge: [graded] })).status, 1);
-  assert.equal(record(run, { ...pass({ judge: [graded] }), verdict: 'Not proven' }).status, 0);
+  const refused = record(run, pass({ judge: [unproven] }));
+  assert.equal(refused.status, 1);
+  assert.equal(refused.output.message, 'cannot be Pass: criteria not passed: Criterion A');
+  assert.equal(record(run, { ...pass({ judge: [unproven] }), verdict: 'Not proven' }).status, 0);
 });
 
 test('a result is saved with its evidence per criterion and its findings split by cause', (t) => {
@@ -312,7 +353,7 @@ test('a result is saved with its evidence per criterion and its findings split b
   run.cli('next');
   run.cli('check');
   record(run, pass({
-    judge: [{ criterion: 'Criterion A', result: 'pass', evidence: 'seen in turn 2' }],
+    judge: [{ id: 1, result: 'pass', evidence: 'seen in turn 2' }],
     findings: [{ kind: 'environment', text: 'npm was offline' }, { kind: 'skill', text: 'wrong citation' }],
   }));
 

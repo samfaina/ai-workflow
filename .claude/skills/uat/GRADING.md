@@ -8,7 +8,7 @@ How to grade one step of a **UAT case** once it is over, and the grades file tha
 - **The step summary** from `reader.mjs summary`: what the case session asked, answered and did. Each question carries, in `shownBefore`, what the agent wrote in the message that asks it, and each option its description and preview.
 - **The working copy** the step ran in.
 - **The session log**, for a detail the summary leaves out.
-- **The case's `judge` criteria**: each `{ "judge": criterion }` in its `assertions`.
+- **The case's `judge` criteria**: each `{ "judge": criterion }` in its `assertions`, with its number: its place among them, from 1, in the case's order, as `run.mjs check` lists them.
 
 ## Rules
 
@@ -36,16 +36,16 @@ Every text written for review must make sense to someone who does not know the k
 {
   "verdict": "Pass | Fail | Not proven",
   "line": "what was checked, in one sentence, for the summary",
-  "judge": [{ "criterion": "the text", "result": "pass | fail | not_proven", "evidence": "..." }],
+  "judge": [{ "id": 1, "result": "pass | fail | not_proven", "evidence": "..." }],
   "findings": [{ "kind": "skill", "text": "..." }, { "kind": "environment", "text": "..." }]
 }
 ```
 
 - `verdict`: one of `Pass`, `Fail` or `Not proven`, from the table above.
 - `line`: what was checked, in one sentence.
-- `judge`: one entry per criterion, its text as the case states it, with its result, one of `pass`, `fail` or `not_proven`, and evidence.
+- `judge`: one entry per criterion, with `id`, the criterion's number, its result, one of `pass`, `fail` or `not_proven`, and evidence. The number names the criterion, so the entry does not give its text: the result records each criterion under the case's own text.
 - `findings`: one entry per problem, `kind` set to `skill` or `environment` by the sort above.
 
-`record` refuses a verdict outside the table, a missing `line`, and a criterion left ungraded or without evidence. It refuses a Pass with anything failing: an assertion that failed, a turn with assertions that was never checked, or a criterion whose result is not `pass`.
+`record` refuses a verdict outside the table, a missing `line`, a `judge` that leaves a criterion's number out, gives one twice or gives one the case does not have, naming every such number in one refusal, and a criterion without evidence. It refuses a Pass with anything failing: an assertion that failed, a turn with assertions that was never checked, or a criterion whose result is not `pass`.
 
 In an unattended run, grades refused are asked for again once, with the refusal. When the grader's reply is refused twice, for any reason, the driver records the step as `Not proven` and goes on to the next case: its `line` says the grade was refused twice, each `judge` criterion is `not_proven` with evidence that names the refusal, and an environment finding quotes the last refusal and the verdict the refused grade gave. The refused replies stay in the step folder, in `refused-grades.json`. Such a step needs a look in the morning review. A grade judgement call that fails, rather than a reply refused, stops the run. `regrade` records nothing, so a grade it gets refused twice ends it with the refusal and records no fallback.

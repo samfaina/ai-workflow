@@ -264,6 +264,7 @@ describe('GRADING.md', () => {
     assert.deepEqual(filesMatching(/^```json$/m), ['GRADING.md']);
     const example = gradesExample();
     assert.deepEqual(Object.keys(example), ['verdict', 'line', 'judge', 'findings']);
+    assert.deepEqual(example.judge.map((g) => Object.keys(g)), [['id', 'result', 'evidence']], 'a criterion is named by its number, not its text');
     assert.deepEqual(example.findings.map((f) => f.kind), ['skill', 'environment']);
   });
 
@@ -280,7 +281,7 @@ describe('GRADING.md', () => {
       // A Pass takes only passed criteria, by the table.
       const result = verdict === 'Pass' ? 'pass' : choices(example.judge[0].result)[index];
       const grades = { ...example, verdict, judge: example.judge.map((g) => ({ ...g, result })) };
-      const run = makeRun(t, [caseFile('c1', { assertions: example.judge.map((g) => ({ judge: g.criterion })) })]);
+      const run = makeRun(t, [caseFile('c1', { assertions: example.judge.map((g) => ({ judge: `Criterion ${g.id}` })) })]);
       run.cli('next');
       run.cli('check');
       const file = join(run.runDir, 'grades.json');
@@ -291,6 +292,7 @@ describe('GRADING.md', () => {
       assert.equal(status, 0, `${verdict}: ${stdout}`);
       const saved = JSON.parse(readFileSync(join(run.runDir, 'results', 'c1.json'), 'utf8'));
       assert.equal(saved.verdict, verdict);
+      assert.deepEqual(saved.judge.map((g) => g.criterion), ['Criterion 1'], "each criterion under the case's text");
       assert.deepEqual(saved.findings, { skill: ['...'], environment: ['...'] });
     }
   });
