@@ -4,14 +4,13 @@
 // these tests hold on any platform.
 
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
 import { Refused } from '../.claude/skills/uat/scripts/refused.mjs';
 import { requirePwsh } from '../.claude/skills/uat/scripts/driver.mjs';
-import { caseFile, makeRun, runScript, tempDir } from './uat-fixtures.mjs';
+import { caseFile, makeRun, runBounded, runScript, tempDir } from './uat-fixtures.mjs';
 
 const INSTALL = 'winget install --id Microsoft.PowerShell --source winget';
 
@@ -64,7 +63,7 @@ function windowsWithoutPwsh(t) {
   for (const key of Object.keys(env).filter((name) => name.toUpperCase() === 'PATH')) delete env[key];
   env.PATH = bin;
   return (...args) => {
-    const result = spawnSync(process.execPath, ['--require', preload, runScript, ...args], { encoding: 'utf8', env });
+    const result = runBounded(process.execPath, ['--require', preload, runScript, ...args], { env });
     return { status: result.status, output: JSON.parse(result.stdout || 'null'), report: `${result.stdout}${result.stderr}` };
   };
 }

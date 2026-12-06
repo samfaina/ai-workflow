@@ -4,16 +4,15 @@
 // UAT ledger stay as they were.
 
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { caseFile, fakeClaude, makeQueueKit, makeRun, runScript } from './uat-fixtures.mjs';
+import { caseFile, fakeClaude, makeQueueKit, makeRun, runBounded, runScript } from './uat-fixtures.mjs';
 
 const call = (command, run, fake, ...args) => callScript(runScript, command, run, fake, ...args);
 function callScript(script, command, run, fake, ...args) {
-  const result = spawnSync(process.execPath, [script, command, '--run', run.runDir, ...args], { encoding: 'utf8', env: fake.env });
+  const result = runBounded(process.execPath, [script, command, '--run', run.runDir, ...args], { env: fake.env });
   let output = null;
   try {
     output = JSON.parse(result.stdout);

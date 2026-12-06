@@ -4,16 +4,15 @@
 // through it. No test runs the real Claude Code binary.
 
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
 import { repoRoot } from './fixtures.mjs';
-import { caseFile, fakeClaude, fakeUserEnvironment, FIXED_TIME, fixedTimePlus, git, makeRun, runScript, timesIn } from './uat-fixtures.mjs';
+import { caseFile, fakeClaude, fakeUserEnvironment, FIXED_TIME, fixedTimePlus, git, makeRun, runBounded, runScript, timesIn } from './uat-fixtures.mjs';
 
 function auto(run, fake, ...args) {
-  const result = spawnSync(process.execPath, [runScript, 'auto', '--run', run.runDir, ...args], { encoding: 'utf8', env: fake.env });
+  const result = runBounded(process.execPath, [runScript, 'auto', '--run', run.runDir, ...args], { env: fake.env });
   let output = null;
   try {
     output = JSON.parse(result.stdout);
@@ -738,7 +737,7 @@ test('a case session and its shell lines get GH_TOKEN from UAT_GH_TOKEN, and git
   assert.equal(session.env.UAT_PROBE, 'scratch', 'the shell lines ran with the token too');
   assert.equal(session.env.GITHUB_TOKEN, undefined);
   assert.ok(session.env.GH_CONFIG_DIR.startsWith(join(run.runDir, 'steps', 'a')), 'gh reads no stored login of the maintainer');
-  const fill = (host) => spawnSync('git', ['credential', 'fill'], { input: `protocol=https\nhost=${host}\n\n`, encoding: 'utf8', env: { ...fake.env, ...session.env } });
+  const fill = (host) => runBounded('git', ['credential', 'fill'], { input: `protocol=https\nhost=${host}\n\n`, env: { ...fake.env, ...session.env } });
   const elsewhere = fill('example.com');
   assert.notEqual(elsewhere.status, 0, elsewhere.stdout);
   assert.doesNotMatch(elsewhere.stdout, /maintainer-password/);
@@ -1385,7 +1384,7 @@ test('auto given --source starts a run of the chosen cases in a new run folder, 
   const run = makeRun(t, [caseFile('a', { order: 1 }), caseFile('b', { order: 2 })]);
   const fake = fakeClaude(run, { turns: [{ text: 'Done.' }, { text: 'Done.' }, { text: 'Done.' }], judgements: [{ grade: pass() }, { grade: pass() }, { grade: pass() }] });
   const runDir = join(run.root, 'second');
-  const start = (...args) => spawnSync(process.execPath, [runScript, 'auto', '--run', runDir, ...args], { encoding: 'utf8', env: fake.env });
+  const start = (...args) => runBounded(process.execPath, [runScript, 'auto', '--run', runDir, ...args], { env: fake.env });
 
   const started = start('--source', run.source, '--cases-dir', run.casesDir, '--cases', 'b', '--judge-model', 'opus');
   assert.equal(started.status, 0, `${started.stdout}${started.stderr}`);
@@ -1403,7 +1402,7 @@ test('auto given --source starts a run of the chosen cases in a new run folder, 
   assert.match(JSON.parse(again.stdout).message, /already holds a run/);
 
   const unknownDir = join(run.root, 'third');
-  const unknown = spawnSync(process.execPath, [runScript, 'auto', '--run', unknownDir, '--source', run.source, '--cases-dir', run.casesDir, '--cases', 'nosuch'], { encoding: 'utf8', env: fake.env });
+  const unknown = runBounded(process.execPath, [runScript, 'auto', '--run', unknownDir, '--source', run.source, '--cases-dir', run.casesDir, '--cases', 'nosuch'], { env: fake.env });
   assert.equal(unknown.status, 1);
   assert.match(JSON.parse(unknown.stdout).message, /no case nosuch/);
   assert.equal(existsSync(unknownDir), false);

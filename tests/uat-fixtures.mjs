@@ -1,8 +1,8 @@
 // Helpers shared by the UAT tests: synthetic session-log entries, a fake
 // Claude Code config folder, steps for the reader to look at, the fakes and
-// kits the driver and the queue run against, and the bounded start of a
-// process a test waits for. Not a test file itself. No real session log is
-// ever committed.
+// kits the driver and the queue run against, and the bounded start of every
+// process a test waits for or blocks on: a UAT test file starts none of its
+// own (#319). Not a test file itself. No real session log is ever committed.
 
 import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -106,7 +106,7 @@ export function makeStep(t, { startedAt = STEP_START, continues = false } = {}) 
 }
 
 export function reader(step, ...args) {
-  const result = spawnSync(process.execPath, [readerCli, ...args], { encoding: 'utf8', env: step.env });
+  const result = runBounded(process.execPath, [readerCli, ...args], { env: step.env });
   let output = null;
   try {
     output = JSON.parse(result.stdout);
@@ -116,16 +116,11 @@ export function reader(step, ...args) {
   return { status: result.status, output, stdout: result.stdout, stderr: result.stderr };
 }
 
-// Starts a watch that keeps running; resolves when it exits.
+// Starts a watch that keeps running; resolves when it exits, and rejects when
+// it outlives the limit on a process a test starts.
 export function startWatch(step, ...args) {
-  const child = spawn(process.execPath, [readerCli, 'watch', '--step', step.stepDir, ...args], { env: step.env });
-  let stdout = '';
-  child.stdout.on('data', (chunk) => {
-    stdout += chunk;
-  });
-  return new Promise((resolve) => {
-    child.on('close', (status) => resolve({ status, output: JSON.parse(stdout), at: Date.now() }));
-  });
+  const { exited } = startBounded(process.execPath, [readerCli, 'watch', '--step', step.stepDir, ...args], { env: step.env });
+  return exited.then(({ status, stdout }) => ({ status, output: JSON.parse(stdout), at: Date.now() }));
 }
 
 // The longest a process a UAT test starts may run: well above the slowest
@@ -170,7 +165,7 @@ export function startBounded(command, args, { input, stdin = input === undefined
   const exited = new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       killTree(child);
-      reject(new Error(`\`${[command, ...args].join(' ')}\` did not exit within ${limit / 1000} s, so the test killed it and every process it started`));
+      reject(notExited(command, args, limit, 'it and every process it started'));
     }, limit);
     child.once('error', (error) => {
       clearTimeout(timer);
@@ -187,9 +182,28 @@ export function startBounded(command, args, { input, stdin = input === undefined
   return { child, exited };
 }
 
-// Resolves once `ready()` holds, checking every 50 ms for up to a minute.
+// Runs `command` with `args` as a process a test blocks on, for up to `limit`
+// ms, and returns what spawnSync returns, its output as text unless `options`
+// say otherwise. Past `limit` the process is killed, though not what it
+// started, and this throws an error that says it did not exit in time and
+// names its command line, so that the hang fails that test alone and is never
+// read as an exit status. A blocked test runs no timer of its own, so this
+// limit is the only one it has.
+export function runBounded(command, args = [], { limit = PROCESS_LIMIT_MS, ...options } = {}) {
+  const result = spawnSync(command, args, { encoding: 'utf8', ...options, timeout: limit, killSignal: 'SIGKILL' });
+  if (result.error?.code === 'ETIMEDOUT') throw notExited(command, args, limit, 'it');
+  return result;
+}
+
+// The error of a process a test started, `command` with `args`, that it
+// killed past its `limit` ms: it names the command line and says what the
+// test `killed`.
+const notExited = (command, args, limit, killed) => new Error(`\`${[command, ...args].join(' ')}\` did not exit within ${limit / 1000} s, so the test killed ${killed}`);
+
+// Resolves once `ready()`, or the promise it returns, holds, checking every
+// 50 ms for up to a minute.
 export async function until(ready, what) {
-  for (const started = Date.now(); !ready(); await new Promise((resolve) => setTimeout(resolve, 50))) {
+  for (const started = Date.now(); !(await ready()); await new Promise((resolve) => setTimeout(resolve, 50))) {
     if (Date.now() - started > 60_000) throw new Error(`timed out waiting for ${what}`);
   }
 }
@@ -197,8 +211,7 @@ export async function until(ready, what) {
 // A trailing object holds environment variables for that one call.
 export function git(dir, ...args) {
   const env = typeof args.at(-1) === 'object' ? args.pop() : {};
-  const result = spawnSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { encoding: 'utf8', env: { ...process.env, ...env }, timeout: PROCESS_LIMIT_MS });
-  if (result.error?.code === 'ETIMEDOUT') throw new Error(`git ${args.join(' ')} did not exit within ${PROCESS_LIMIT_MS / 1000} s`);
+  const result = runBounded('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { env: { ...process.env, ...env } });
   if (result.status !== 0) throw new Error(`git ${args.join(' ')}: ${result.stderr}`);
   return result.stdout.trim();
 }
@@ -390,7 +403,9 @@ export function makeSource(root) {
 
 // With `at`, the run is on a fixed clock that reads `at` until the test
 // moves it, from its init on: `clock` is that clock, and null without `at`.
-export function makeRun(t, cases, { allCases = false, script = runScript, fixtures = {}, at } = {}) {
+// `limit` is the longest each run.mjs call may take, PROCESS_LIMIT_MS unless
+// a test that forces a hang sets a shorter one.
+export function makeRun(t, cases, { allCases = false, script = runScript, fixtures = {}, at, limit } = {}) {
   const root = tempDir(t);
   const { source, startCommit, branchCommit } = makeSource(root);
 
@@ -410,7 +425,7 @@ export function makeRun(t, cases, { allCases = false, script = runScript, fixtur
   const clock = at === undefined ? null : injectedClock({ root }, base, at);
   const env = clock ? clock.env : base;
   const runCli = (...args) => {
-    const result = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', env });
+    const result = runBounded(process.execPath, [script, ...args], { env, limit });
     let output = null;
     try {
       output = JSON.parse(result.stdout);

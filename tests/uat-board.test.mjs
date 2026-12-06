@@ -3,7 +3,6 @@
 // its endpoints with fetch. A fake `gh` on PATH stands for GitHub.
 
 import assert from 'node:assert/strict';
-import { execFile, spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { basename, dirname, join } from 'node:path';
@@ -11,7 +10,26 @@ import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 
 import { USER_VARIABLES } from '../.claude/skills/uat/scripts/user-environment.mjs';
-import { caseFile, fakeClaude, fakeGh, fakeUserEnvironment, FIXED_TIME, fixedTimePlus, git, injectedClock, jsonLinesOf, makeQueueKit, makeRun, runScript, tempDir, timesIn } from './uat-fixtures.mjs';
+import {
+  caseFile,
+  fakeClaude,
+  fakeGh,
+  fakeUserEnvironment,
+  FIXED_TIME,
+  fixedTimePlus,
+  git,
+  injectedClock,
+  jsonLinesOf,
+  killTree,
+  makeQueueKit,
+  makeRun,
+  runBounded,
+  runScript,
+  startBounded,
+  tempDir,
+  timesIn,
+  until,
+} from './uat-fixtures.mjs';
 
 // The UAT_TARGET of the kit each test's board serves, by test, as kitBoard
 // sets it: the queue and the runs the board starts write their logs there.
@@ -90,15 +108,16 @@ function withinBoardWait(promise, what) {
 }
 
 // Starts the board and resolves once it prints its address, with what it
-// printed. The board is stopped when the test ends.
+// printed. The board is stopped, with all it started, when the test ends, or
+// once it has run for the limit on a process a test starts, whichever comes
+// first.
 const startBoard = (t, env, ...args) => startBoardFrom(t, runScript, env, ...args);
 
 // The same, with the board of the run.mjs `script`, such as a kit's.
 function startBoardFrom(t, script, env, ...args) {
-  const child = spawn(process.execPath, [script, 'board', ...args], { env });
-  t.after(() => child.kill());
+  const { child, exited } = startBounded(process.execPath, [script, 'board', ...args], { env });
+  t.after(() => killTree(child));
   let stdout = '';
-  let stderr = '';
   const listening = new Promise((resolve, reject) => {
     child.stdout.on('data', (chunk) => {
       stdout += chunk;
@@ -108,10 +127,7 @@ function startBoardFrom(t, script, env, ...args) {
         // Not the whole object yet.
       }
     });
-    child.stderr.on('data', (chunk) => {
-      stderr += chunk;
-    });
-    child.on('close', (status) => reject(new Error(`board exited ${status}: ${stdout}${stderr}`)));
+    exited.then(({ status, stderr }) => reject(new Error(`board exited ${status}: ${stdout}${stderr}`)), reject);
   });
   return withinBoardWait(listening, 'the board to print its address');
 }
@@ -129,7 +145,7 @@ function record(run, grades) {
 // cases, with `run.mjs` called as `cli` calls it.
 function anotherRun(run, name, ...cases) {
   const runDir = join(run.root, name);
-  const cli = (command, ...args) => spawnSync(process.execPath, [runScript, command, '--run', runDir, ...args], { encoding: 'utf8' });
+  const cli = (command, ...args) => runBounded(process.execPath, [runScript, command, '--run', runDir, ...args]);
   const init = cli('init', '--source', run.source, '--cases-dir', run.casesDir, '--cases', cases.join(','));
   assert.equal(init.status, 0, init.stdout + init.stderr);
   return { runDir, cli };
@@ -345,7 +361,7 @@ test('board takes a port, and refuses one that is not a number', async (t) => {
   });
 
   const { output } = await startBoard(t, gh.env, '--cases-dir', run.casesDir, '--port', String(free));
-  const refused = spawnSync(process.execPath, [runScript, 'board', '--port', 'eighty'], { encoding: 'utf8', env: gh.env });
+  const refused = runBounded(process.execPath, [runScript, 'board', '--port', 'eighty'], { env: gh.env });
 
   assert.equal(output.url, `http://127.0.0.1:${free}/`);
   assert.equal(refused.status, 2);
@@ -451,7 +467,7 @@ async function kitBoard(t, cases, script, { at, issues = [], env = {}, userEnvir
   let board;
   t.after(async () => {
     try {
-      if (board) await stopBoard(board);
+      if (board) await stopBoard(board, () => killTree(board));
       killRuns(kit.target);
     } finally {
       for (const removal of removals) await removeWhenFree(removal);
@@ -509,13 +525,6 @@ async function waitingRun(url) {
   return waiting;
 }
 
-// Resolves once `ready()` holds, checking every 50 ms for up to a minute.
-async function until(ready, what) {
-  for (const started = Date.now(); !(await ready()); await new Promise((resolve) => setTimeout(resolve, 50))) {
-    if (Date.now() - started > 60_000) throw new Error(`timed out waiting for ${what}`);
-  }
-}
-
 // Resolves with the launch record of the run in `folder` once its process has
 // ended and the record says how.
 async function ended(folder) {
@@ -535,7 +544,7 @@ function killRuns(target) {
   for (const file of records) {
     const { pid, endedAt } = readJson(file);
     if (endedAt !== undefined || !Number.isInteger(pid)) continue;
-    if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore' });
+    if (process.platform === 'win32') runBounded('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', limit: 30_000 });
     else {
       // The group a detached process leads, or else the process alone.
       for (const each of [-pid, pid]) {
@@ -551,11 +560,13 @@ function killRuns(target) {
 }
 
 // Stops the board and resolves once it has exited, or at once if it already
-// had, as its exit event would then never come.
-function stopBoard(board) {
+// had, as its exit event would then never come. `kill` stops it: by default
+// the board alone, as a user who closes it would, for a test that checks what
+// outlives it; the test's end stops it with all it started.
+function stopBoard(board, kill = () => board.kill()) {
   if (board.exitCode !== null || board.signalCode !== null) return Promise.resolve();
   const exited = new Promise((resolve) => board.once('exit', resolve));
-  board.kill();
+  kill();
   return withinBoardWait(exited, 'the board to exit once stopped');
 }
 
@@ -829,7 +840,7 @@ test('when the queue the board starts ends before it holds UAT_TARGET, the board
 // `run.mjs queue` from the kit checkout, as a process, in the board's
 // environment: its exit status, its JSON and all it printed.
 function runQueue(kit, claude) {
-  const result = spawnSync(process.execPath, [kit.script, 'queue'], { encoding: 'utf8', env: kitEnv(kit, claude) });
+  const result = runBounded(process.execPath, [kit.script, 'queue'], { env: kitEnv(kit, claude) });
   return { status: result.status, output: JSON.parse(result.stdout || 'null'), report: `${result.stdout}${result.stderr}` };
 }
 
@@ -976,12 +987,10 @@ test('the log endpoint returns a run\'s log from where the last read ended, as i
 // board has closed.
 async function fixtureRun(kit, name, steps, { finished = true, launch, script = kit.script } = {}) {
   const runDir = join(kit.target, name);
-  const cli = (command, ...args) => new Promise((resolve, reject) => {
-    execFile(process.execPath, [script, command, '--run', runDir, ...args], { encoding: 'utf8' }, (error, stdout, stderr) => {
-      if (error) reject(new Error(`${command} failed: ${stdout}${stderr}`));
-      else resolve();
-    });
-  });
+  const cli = async (command, ...args) => {
+    const { status, signal, stdout, stderr } = await startBounded(process.execPath, [script, command, '--run', runDir, ...args]).exited;
+    if (status !== 0 || signal !== null) throw new Error(`${command} failed: ${stdout}${stderr}`);
+  };
   await cli('init', '--source', kit.source, '--cases', steps.map((step) => step.case).join(','));
   for (const step of steps) {
     if (step.skip) {

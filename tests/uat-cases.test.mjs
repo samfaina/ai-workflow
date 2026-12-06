@@ -2,14 +2,13 @@
 // routes #55 runs.
 
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 
 import { repoRoot, skillSection, textLine } from './fixtures.mjs';
-import { skillDir } from './uat-fixtures.mjs';
+import { runBounded, skillDir } from './uat-fixtures.mjs';
 
 const casesDir = join(skillDir, 'cases');
 const cases = readdirSync(casesDir)
@@ -530,7 +529,7 @@ test('the fast route with a verify skill fixes a real bug that contradicts no sp
 // Runs a case's command in a working copy and returns its exit status and
 // trimmed stdout.
 function spawnIn(workdir, command) {
-  const result = spawnSync(command, { cwd: workdir, shell: true, encoding: 'utf8' });
+  const result = runBounded(command, [], { cwd: workdir, shell: true });
   return { status: result.status, stdout: result.stdout.trim(), stderr: result.stderr };
 }
 
@@ -594,7 +593,7 @@ test('aw-fast-ship checks that no Criteria line cites a test absent from the dif
 function spawnOnCommit(command, files, message = 'build') {
   const workdir = mkdtempSync(join(tmpdir(), 'uat-git-'));
   const git = (...args) => {
-    const result = spawnSync('git', ['-c', 'user.name=uat', '-c', 'user.email=uat@example.invalid', ...args], { cwd: workdir, encoding: 'utf8' });
+    const result = runBounded('git', ['-c', 'user.name=uat', '-c', 'user.email=uat@example.invalid', ...args], { cwd: workdir });
     assert.equal(result.status, 0, result.stderr);
   };
   const commit = (message) => git('commit', '--quiet', '--allow-empty', '-m', message);
