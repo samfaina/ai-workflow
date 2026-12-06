@@ -7,25 +7,57 @@ import { Refused } from './refused.mjs';
 export const VERDICTS = ['Pass', 'Fail', 'Not proven'];
 export const SKIPPED = 'Not run'; // the verdict skip records
 
+// The `judge` criteria among `assertions`, each with its number: its 1-based
+// place among them, in the order given. A grade names each criterion by it.
+export const judgeCriteria = (assertions = []) => assertions.filter((a) => a.judge).map(({ judge }, index) => ({ id: index + 1, criterion: judge }));
+
 // Refuses grades that name no verdict or line, leave a `judge` criterion
-// ungraded or without evidence, or give a Pass that a failed assertion, an
-// unchecked turn or a criterion not passed rules out.
+// ungraded or without evidence, grade one twice or one the case does not
+// have, or give a Pass that a failed assertion, an unchecked turn or a
+// criterion not passed rules out. Each `judge` entry names its criterion by
+// its number, `id`. Returns the grades it accepted, with each `judge` entry
+// as `{ criterion, result, evidence }`, in the case's order, `criterion` the
+// case's own text whatever text the entry held.
 export function validateGrades(grades, uatCase, assertionResults, checks) {
   if (!VERDICTS.includes(grades.verdict)) throw new Refused(`verdict must be one of ${VERDICTS.join(', ')}`);
   if (!grades.line) throw new Refused('grades need a line: what was checked, in one sentence');
-  const judged = new Map((grades.judge ?? []).map((g) => [g.criterion, g]));
-  for (const { judge } of (uatCase.assertions ?? []).filter((a) => a.judge)) {
-    const grade = judged.get(judge);
-    if (!grade) throw new Refused(`judge criterion not graded: ${judge}`);
-    if (!grade.evidence) throw new Refused(`no evidence for criterion: ${judge}`);
-  }
-  if (grades.verdict !== 'Pass') return;
+  const entries = grades.judge ?? [];
+  if (!Array.isArray(entries)) throw new Refused('judge must be a list: one entry per criterion, each with its number as id');
+  const judge = matchJudgeEntries(entries, judgeCriteria(uatCase.assertions));
+  const accepted = { ...grades, judge };
+  if (grades.verdict !== 'Pass') return accepted;
   const [unchecked] = uncheckedTurns(uatCase, checks);
   if (unchecked !== undefined) throw new Refused(`cannot be Pass: turn ${unchecked} was never checked`);
   const failed = failedAssertions(assertionResults);
   if (failed.length > 0) throw new Refused(`cannot be Pass: failed assertions: ${failed.join(', ')}`);
-  const unproven = (grades.judge ?? []).filter((g) => g.result !== 'pass').map((g) => g.criterion);
+  const unproven = judge.filter((g) => g.result !== 'pass').map((g) => g.criterion);
   if (unproven.length > 0) throw new Refused(`cannot be Pass: criteria not passed: ${unproven.join('; ')}`);
+  return accepted;
+}
+
+// The `entries` of a grade's `judge` matched to the case's `criteria` by
+// number, as `{ criterion, result, evidence }` in the case's order. Refuses,
+// in one message, every number left out, given twice or not in the case, and
+// then every criterion graded without evidence.
+function matchJudgeEntries(entries, criteria) {
+  const known = new Set(criteria.map(({ id }) => id));
+  const given = entries.map((entry) => entry?.id);
+  const missing = criteria.filter(({ id }) => !given.includes(id)).map(({ id }) => id);
+  const twice = [...known].filter((id) => given.filter((g) => g === id).length > 1);
+  const unknown = [...new Set(given.filter((id) => !known.has(id)).map((id) => (id === undefined ? 'an entry with no id' : JSON.stringify(id))))];
+  const problems = [
+    ...(missing.length > 0 ? [`not graded: ${missing.join(', ')}`] : []),
+    ...(twice.length > 0 ? [`graded twice: ${twice.join(', ')}`] : []),
+    ...(unknown.length > 0 ? [`not in the case: ${unknown.join(', ')}`] : []),
+  ];
+  if (problems.length > 0) throw new Refused(`judge criteria ${problems.join('; ')}`);
+  const entryOf = (id) => entries.find((entry) => entry?.id === id);
+  const unevidenced = criteria.filter(({ id }) => !entryOf(id).evidence).map(({ id, criterion }) => `no evidence for criterion ${id}: ${criterion}`);
+  if (unevidenced.length > 0) throw new Refused(unevidenced.join('; '));
+  return criteria.map(({ id, criterion }) => {
+    const { result, evidence } = entryOf(id);
+    return { criterion, result, evidence };
+  });
 }
 
 // The names of the assertions that failed among `assertionResults`.

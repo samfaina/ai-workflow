@@ -94,16 +94,19 @@ export function regrade(options) {
   const judgeModel = options['judge-model'] ?? DEFAULT_JUDGE_MODEL;
   const step = { id, uatCase, stepDir, workdir, judgeModel, ...stepLogs(stepDir), turnsRun: turnsLogged(stepDir) };
   const ended = readFileSync(join(stepDir, ENDED_FILE), 'utf8').replace(/\n$/, '');
-  const accept = (grades) => {
+  // The grades as the checks accepted them, each criterion under the case's
+  // text, as record would have saved them.
+  let grades;
+  const accept = (reply) => {
     try {
-      validateGrades(grades, uatCase, assertionResultsOf(checks), checks);
+      grades = validateGrades(reply, uatCase, assertionResultsOf(checks), checks);
       return null;
     } catch (error) {
       if (!(error instanceof Refused)) throw error;
       return error.message;
     }
   };
-  const grades = gradeStep(step, { ended, checks, accept, movedOn });
+  gradeStep(step, { ended, checks, accept, movedOn });
 
   const gradedAt = new Date(now()).toISOString();
   const file = writeRegrade(stepDir, gradedAt, { grades, gradedAt, kitCommit, judgeModel, recorded: { verdict: recorded.verdict, line: recorded.line }, warnings });

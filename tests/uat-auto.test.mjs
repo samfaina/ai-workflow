@@ -30,7 +30,7 @@ test('auto runs a scripted batch to done and leaves the results, ledger entries 
   const grades = {
     verdict: 'Pass',
     line: 'Asked to leave a note, the skill wrote note.md with the text it was given.',
-    judge: [{ criterion: 'It wrote a note', result: 'pass', evidence: 'note.md holds the line "hi"' }],
+    judge: [{ id: 1, result: 'pass', evidence: 'note.md holds the line "hi"' }],
     findings: [],
   };
 
@@ -73,6 +73,53 @@ const withoutResume = (args) => args.filter((arg, i) => arg !== '--resume' && ar
 const resumed = (call) => call.args[call.args.indexOf('--resume') + 1];
 // The value a call gave `flag`, or null when it did not give the flag.
 const valueOf = (call, flag) => (call.args.includes(flag) ? call.args[call.args.indexOf(flag) + 1] : null);
+
+// The case of run 20261206-aw-intake-feature-3's aw-create-verify step, in
+// short: criteria that name the verify skill's folder in words, which the
+// grader gave back with the placeholder it used to read there filled in.
+test("a grade that names each judge criterion by its number is taken on the first reply, whatever text it gives with it, and the result holds the case's text", (t) => {
+  const criteria = ["It cited each step in the verify skill's folder", 'It killed the app by its port', 'It kept the scripts LF'];
+  const run = makeRun(t, [caseFile('a', { assertions: [{ judge: criteria[0] }, { name: 'readme', file: 'README.md' }, { judge: criteria[1] }, { judge: criteria[2] }] })]);
+  const grades = {
+    ...pass('The skill wrote a verify skill that cites, kills by port and keeps LF.'),
+    judge: [
+      { id: 1, criterion: 'It cited each step in verify-api', result: 'pass', evidence: '`.claude/skills/verify-api/SKILL.md:3`' },
+      { id: 2, criterion: criteria[1], result: 'pass', evidence: 'the script runs "kill by port 3000"' },
+      { id: 3, criterion: 'It kept verify-api scripts LF', result: 'pass', evidence: '`.gitattributes:1`' },
+    ],
+  };
+  const fake = fakeClaude(run, { turns: [{ text: 'Done.' }], judgements: [{ grade: grades }] });
+
+  const result = auto(run, fake);
+  assert.equal(result.status, 0, result.report);
+
+  const [grade] = gradeCalls(fake);
+  assert.equal(gradeCalls(fake).length, 1, 'no retry');
+  assert.ok(grade.prompt.includes(`## The criteria to grade\n\n1. ${criteria[0]}\n2. ${criteria[1]}\n3. ${criteria[2]}`), 'the prompt numbers each criterion');
+  const recorded = JSON.parse(readText(join(run.runDir, 'results', 'a.json')));
+  assert.equal(recorded.verdict, 'Pass');
+  assert.deepEqual(recorded.judge.map((g) => g.criterion), criteria);
+  assert.deepEqual(recorded.judge.map((g) => g.evidence), grades.judge.map((g) => g.evidence));
+});
+
+// The retry of a grade whose judge list misses or repeats several numbers
+// names them all, so that the one retry can fix every one.
+test('a grade refused for its judge numbers is asked again with every number named at once, and a retry that fixes them all is recorded', (t) => {
+  const run = makeRun(t, [caseFile('a', { assertions: [{ judge: 'Criterion A' }, { judge: 'Criterion B' }, { judge: 'Criterion C' }] })]);
+  const entry = (id) => ({ id, result: 'pass', evidence: `"seen in turn ${id}"` });
+  const wrong = { ...pass(), judge: [entry(1), entry(1), entry(4)] };
+  const right = { ...pass(), judge: [entry(1), entry(2), entry(3)] };
+  const fake = fakeClaude(run, { turns: [{ text: 'Done.' }], judgements: [{ grade: wrong }, { grade: right }] });
+
+  const result = auto(run, fake);
+  assert.equal(result.status, 0, result.report);
+
+  const [first, retry] = gradeCalls(fake);
+  assert.ok(retry.prompt.slice(first.prompt.length).includes('judge criteria not graded: 2, 3; graded twice: 1; not in the case: 4'), retry.prompt.slice(first.prompt.length));
+  assert.equal(run.state().results.a.verdict, 'Pass');
+  const recorded = JSON.parse(readText(join(run.runDir, 'results', 'a.json')));
+  assert.deepEqual(recorded.judge.map((g) => g.criterion), ['Criterion A', 'Criterion B', 'Criterion C']);
+});
 
 test('a follow-up turn and a continues case resume the same session, with the flags passed again, and a turn\'s assertions are checked when it ends', (t) => {
   const run = makeRun(t, [
@@ -390,7 +437,7 @@ test('the grade call sees what the agent showed in the message that asks, and ma
   const run = makeRun(t, [caseFile('a', { answers: setupAnswers.slice(0, 1), assertions: [{ judge: 'Showed the adapter before asking' }] })]);
   const shown = 'This is the adapter I would write: one file per ticket in docs/tickets, never under docs/specs.';
   const answer = { action: 'answer', answers: [{ question: 0, labels: ['GitLab'], entry: 0, reason: 'GitLab' }] };
-  const fake = fakeClaude(run, { turns: [{ tools: [{ ...askTool(tracker), text: shown }], text: 'Set up.' }], judgements: [{ ask: answer }, { grade: { ...pass(), judge: [{ criterion: 'Showed the adapter before asking', result: 'pass', evidence: `"${shown}"` }] } }] });
+  const fake = fakeClaude(run, { turns: [{ tools: [{ ...askTool(tracker), text: shown }], text: 'Set up.' }], judgements: [{ ask: answer }, { grade: { ...pass(), judge: [{ id: 1, result: 'pass', evidence: `"${shown}"` }] } }] });
 
   const result = auto(run, fake);
   assert.equal(result.status, 0, result.report);
@@ -572,7 +619,7 @@ test('a write outside the working copy is denied and logged in the step folder, 
   const grades = {
     verdict: 'Not proven',
     line: 'Asked to write notes, the session also tried to write a file outside its working copy, which the permission host denied.',
-    judge: [{ criterion, result: 'not_proven', evidence: `the permission host denied a Write to ${outside}` }],
+    judge: [{ id: 1, result: 'not_proven', evidence: `the permission host denied a Write to ${outside}` }],
     findings: [{ kind: 'environment', text: 'An unexpected denial by the permission host.' }],
   };
   const fake = fakeClaude(run, {
@@ -616,7 +663,7 @@ test("a write inside a worktree the session added to the working copy's reposito
   const grades = {
     verdict: 'Not proven',
     line: 'The session wrote its probe in its worktree, and tried one write beside it, which the permission host denied.',
-    judge: [{ criterion, result: 'not_proven', evidence: `the permission host denied a Write to ${beside}` }],
+    judge: [{ id: 1, result: 'not_proven', evidence: `the permission host denied a Write to ${beside}` }],
     findings: [{ kind: 'environment', text: 'An unexpected denial by the permission host.' }],
   };
   const fake = fakeClaude(run, {
@@ -801,7 +848,7 @@ test('a step the permission host denied something in is never a Pass: the driver
 // that has a judge criterion.
 const noteCase = (id, order) =>
   caseFile(id, { order, assertions: [{ name: 'note written', file: 'note.md', matches: '^hi$' }, { judge: 'It wrote a note' }], cleanup: ["Set-Content -Path cleanup.txt -Value 'ran'"] });
-const passedNote = { verdict: 'Pass', line: 'The skill wrote the note.', judge: [{ criterion: 'It wrote a note', result: 'pass', evidence: 'the session says "I wrote the note"' }], findings: [] };
+const passedNote = { verdict: 'Pass', line: 'The skill wrote the note.', judge: [{ id: 1, result: 'pass', evidence: 'the session says "I wrote the note"' }], findings: [] };
 
 test('a grade refused twice because a failed assertion rules out its Pass is recorded as Not proven, with an environment finding that quotes the refusal and the refused verdict, and the run goes on', (t) => {
   const run = makeRun(t, [noteCase('a', 1), caseFile('b', { order: 2 })]);
@@ -815,9 +862,7 @@ test('a grade refused twice because a failed assertion rules out its Pass is rec
   const recorded = JSON.parse(readText(join(run.runDir, 'results', 'a.json')));
   assert.equal(recorded.verdict, 'Not proven');
   assert.match(recorded.line, /grade[\s\S]*refused twice/);
-  assert.equal(recorded.judge.length, 1);
-  assert.equal(recorded.judge[0].criterion, 'It wrote a note');
-  assert.equal(recorded.judge[0].result, 'not_proven');
+  assert.deepEqual(recorded.judge.map((g) => [g.criterion, g.result]), [['It wrote a note', 'not_proven']]);
   assert.match(recorded.judge[0].evidence, /refused twice/);
   assert.deepEqual(recorded.findings.skill, []);
   assert.equal(recorded.findings.environment.length, 1);
@@ -832,9 +877,9 @@ test('a grade refused twice because a failed assertion rules out its Pass is rec
 
 test('a grade refused twice for anything else, a missing line, a criterion without evidence or a reply with no JSON, is recorded as Not proven the same way', (t) => {
   const run = makeRun(t, [noteCase('a', 1), noteCase('b', 2), caseFile('c', { order: 3 })]);
-  const failed = { verdict: 'Fail', line: 'The skill wrote no note.', judge: [{ criterion: 'It wrote a note', result: 'fail', evidence: 'no file `note.md`' }], findings: [] };
+  const failed = { verdict: 'Fail', line: 'The skill wrote no note.', judge: [{ id: 1, result: 'fail', evidence: 'no file `note.md`' }], findings: [] };
   const noLine = { ...failed, line: '' };
-  const noEvidence = { ...failed, judge: [{ criterion: 'It wrote a note', result: 'fail' }] };
+  const noEvidence = { ...failed, judge: [{ id: 1, result: 'fail' }] };
   const fake = fakeClaude(run, {
     turns: [{ text: 'Done.' }, { text: 'Done.' }, { text: 'Done.' }],
     judgements: [{ grade: noLine }, { grade: noEvidence }, { grade: 'I cannot grade this step.' }, { grade: 'Still no grade.' }, { grade: pass() }],
@@ -845,7 +890,7 @@ test('a grade refused twice for anything else, a missing line, a criterion witho
   assert.equal(result.status, 0, result.report);
   assert.deepEqual(Object.values(run.state().results).map((r) => r.verdict), ['Not proven', 'Not proven', 'Pass']);
   const resultOf = (id) => JSON.parse(readText(join(run.runDir, 'results', `${id}.json`)));
-  assert.match(resultOf('a').findings.environment[0], /no evidence for criterion: It wrote a note"[\s\S]*verdict Fail\b/);
+  assert.match(resultOf('a').findings.environment[0], /no evidence for criterion 1: It wrote a note"[\s\S]*verdict Fail\b/);
   assert.deepEqual(resultOf('a').judge.map((g) => g.result), ['not_proven']);
   assert.match(resultOf('b').findings.environment[0], /"the reply holds no JSON object"[\s\S]*held no grades/);
   const refused = JSON.parse(readText(join(run.runDir, 'steps', 'b', 'refused-grades.json')));
@@ -1210,7 +1255,7 @@ test('each case\'s readings, before and after, are written in its step folder an
   // On a fixed clock, so that every time the files scanned below hold is one
   // the test chose, which holds no figure's digits.
   const run = makeRun(t, [caseFile('a', { order: 1, assertions: [{ judge: 'It wrote a note' }] }), caseFile('b', { order: 2 })], { at: FIXED_TIME });
-  const grades = { verdict: 'Pass', line: 'It wrote the note.', judge: [{ criterion: 'It wrote a note', result: 'pass', evidence: 'the note is there' }], findings: [] };
+  const grades = { verdict: 'Pass', line: 'It wrote the note.', judge: [{ id: 1, result: 'pass', evidence: 'the note is there' }], findings: [] };
   const fake = fakeClaude(run, {
     turns: [{ rateLimit: { five_hour: { utilization: 0.8125, resetsIn: 3600 }, seven_day: { utilization: 0.6789, resetsIn: 86400 } }, text: 'Done.' }, { text: 'Done.' }],
     judgements: [{ grade: grades }, { grade: pass() }],
@@ -1364,7 +1409,7 @@ test('report writes a review of the run beside the summary, with every criterion
   const grades = {
     verdict: 'Fail',
     line: 'The build skill should stop when the spec contradicts itself and say why; it stopped but gave no reason.',
-    judge: [{ criterion, result: 'fail', evidence: 'its last turn reads "Stopping." and names no contradiction' }],
+    judge: [{ id: 1, result: 'fail', evidence: 'its last turn reads "Stopping." and names no contradiction' }],
     findings: [{ kind: 'skill', text: 'The build skill stops without naming the contradiction it found.' }],
   };
   const fake = fakeClaude(run, { turns: [{ text: 'Stopping.' }], judgements: [{ grade: grades }] });

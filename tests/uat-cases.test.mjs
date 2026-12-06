@@ -116,7 +116,7 @@ test('the GitHub write of aw-wayfinder closes, in its cleanup, the issues the st
   assert.doesNotMatch(cleanup, /gh issue delete/, 'the evidence stays');
 });
 
-test('no judge criterion holds a placeholder, since the grade must give it back word for word', () => {
+test('no judge criterion holds a placeholder, since neither a reader nor the grader can tell what it stands for', () => {
   const judges = cases.flatMap((c) => [...c.assertions, ...(c.turns ?? []).flatMap((t) => t.assertions ?? [])]
     .filter((a) => a.judge)
     .map((a) => `${c.id}: ${a.judge}`));

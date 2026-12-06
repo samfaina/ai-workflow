@@ -29,8 +29,11 @@ const gradeCalls = (fake) => fake.judgements().filter((call) => kindOf(call) ===
 const argAfter = (args, flag) => args[args.indexOf(flag) + 1];
 const regradeFiles = (stepDir) => readdirSync(stepDir).filter((name) => /^regrade-.+\.json$/.test(name)).sort();
 
-const failing = { verdict: 'Fail', line: 'The skill wrote no note.', judge: [{ criterion: 'It wrote a note', result: 'fail', evidence: 'no note.md' }], findings: [{ kind: 'skill', text: 'no note' }] };
-const passing = { verdict: 'Pass', line: 'The skill wrote the note it was asked for.', judge: [{ criterion: 'It wrote a note', result: 'pass', evidence: 'note.md holds "hi"' }], findings: [] };
+const failing = { verdict: 'Fail', line: 'The skill wrote no note.', judge: [{ id: 1, result: 'fail', evidence: 'no note.md' }], findings: [{ kind: 'skill', text: 'no note' }] };
+const passing = { verdict: 'Pass', line: 'The skill wrote the note it was asked for.', judge: [{ id: 1, criterion: 'It wrote the note, in other words', result: 'pass', evidence: 'note.md holds "hi"' }], findings: [] };
+// The grades a regrade file holds for `grades`: each judge entry under the
+// case's own text, in place of its number.
+const withCaseText = (grades) => ({ ...grades, judge: grades.judge.map(({ result, evidence }) => ({ criterion: 'It wrote a note', result, evidence })) });
 const pass = { verdict: 'Pass', line: 'The skill did what the case asked.', judge: [], findings: [] };
 const write = (file_path, content) => ({ name: 'Write', input: { file_path, content } });
 
@@ -65,13 +68,13 @@ test('regrade grades a finished step again and writes the grades beside the old 
   assert.ok(name, 'a regrade file in the step folder');
   const file = join(stepDir, name);
   assert.deepEqual(result.output, { status: 'regraded', case: 'a', recorded: 'Fail', regraded: 'Pass', file, warnings: [] });
-  const saved = JSON.parse(readText(file));
-  assert.deepEqual(saved.grades, passing);
-  assert.deepEqual(saved.recorded, { verdict: 'Fail', line: failing.line });
-  assert.equal(saved.judgeModel, 'sonnet');
-  assert.equal(saved.kitCommit, kit.originMain(), 'the commit of the checkout that graded');
-  assert.ok(!Number.isNaN(Date.parse(saved.gradedAt)));
-  assert.deepEqual(saved.warnings, []);
+  const regraded = JSON.parse(readText(file));
+  assert.deepEqual(regraded.grades, withCaseText(passing));
+  assert.deepEqual(regraded.recorded, { verdict: 'Fail', line: failing.line });
+  assert.equal(regraded.judgeModel, 'sonnet');
+  assert.equal(regraded.kitCommit, kit.originMain(), 'the commit of the checkout that graded');
+  assert.ok(!Number.isNaN(Date.parse(regraded.gradedAt)));
+  assert.deepEqual(regraded.warnings, []);
   assert.deepEqual(files.map(readText), before, 'nothing the run recorded changed');
 });
 
@@ -204,7 +207,7 @@ test('two regrades of a step leave two regrade files', (t) => {
   assert.equal(regradeFiles(stepDir).length, 2);
   assert.equal(JSON.parse(readText(first.output.file)).grades.verdict, 'Pass');
   const later = JSON.parse(readText(second.output.file));
-  assert.deepEqual([later.grades, later.judgeModel], [failing, 'opus']);
+  assert.deepEqual([later.grades, later.judgeModel], [withCaseText(failing), 'opus']);
   assert.equal(argAfter(fake.judgements().at(-1).args, '--model'), 'opus');
 });
 
