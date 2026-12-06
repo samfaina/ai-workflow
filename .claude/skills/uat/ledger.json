@@ -6,6 +6,13 @@
     "date": "2026-12-05T15:03:38.085Z",
     "issue": 309
   },
+  "aw-build-fix-standard": {
+    "verdict": "Pass",
+    "fingerprint": "723f7d5a9769dffc51ce159a6f0ee6c69f9f52276123865f74a8eed87acaf25e",
+    "kitCommit": "6d22984bc9584001112e070bffa8a96d3362cba8",
+    "date": "2026-12-06T13:35:27.957Z",
+    "issue": 309
+  },
   "aw-build-refuses-contract": {
     "verdict": "Pass",
     "fingerprint": "c239321eeec708488f0e42ff79710c07413faf9fc4e1eeea13d918e7253905c6",
@@ -16,22 +23,22 @@
   "aw-build-slice-1": {
     "verdict": "Pass",
     "fingerprint": "6070b6aa0138704271156cf988289deff3ac2145819a1d51fbd1b8bec2b19d7a",
-    "kitCommit": "4cca8d8fbe2e5f747e8e1ed2ae151d0340a94f61",
-    "date": "2026-12-05T15:03:38.085Z",
+    "kitCommit": "6d22984bc9584001112e070bffa8a96d3362cba8",
+    "date": "2026-12-06T13:35:27.957Z",
     "issue": 309
   },
   "aw-build-slice-2": {
     "verdict": "Pass",
     "fingerprint": "7cee5ef3da8ea7ec7546a2b1862b5855e13f7ac83177bbb1780f2418cf27aada",
-    "kitCommit": "4cca8d8fbe2e5f747e8e1ed2ae151d0340a94f61",
-    "date": "2026-12-05T15:03:38.085Z",
+    "kitCommit": "6d22984bc9584001112e070bffa8a96d3362cba8",
+    "date": "2026-12-06T13:35:27.957Z",
     "issue": 309
   },
   "aw-build-slice-3": {
     "verdict": "Pass",
-    "fingerprint": "d650357e8ce705cb7a1021303520924d8213d3131b1d8fac0bf35a6cba96ddab",
-    "kitCommit": "4cca8d8fbe2e5f747e8e1ed2ae151d0340a94f61",
-    "date": "2026-12-05T15:03:38.085Z",
+    "fingerprint": "90c916ff445e52e748f587cc2461f9daffdeb8d20ddf2563cdc92a6303b4654e",
+    "kitCommit": "6d22984bc9584001112e070bffa8a96d3362cba8",
+    "date": "2026-12-06T13:35:27.957Z",
     "issue": 309
   },
   "aw-build-spec-contradiction": {
@@ -42,10 +49,10 @@
     "issue": 126
   },
   "aw-create-verify": {
-    "verdict": "Fail",
-    "fingerprint": "c3426e598a5e6ccae7fe748f41efc7c78a1fffdf4b55b4f808a74cd6d8dca7ca",
-    "kitCommit": "4cca8d8fbe2e5f747e8e1ed2ae151d0340a94f61",
-    "date": "2026-12-05T15:03:38.085Z",
+    "verdict": "Pass",
+    "fingerprint": "69cfc2910fa93de4d4ad6172a7210079838dc246051e1458eba0ec17097441cf",
+    "kitCommit": "6d22984bc9584001112e070bffa8a96d3362cba8",
+    "date": "2026-12-06T13:35:27.957Z",
     "issue": 309
   },
   "aw-epic-build": {
@@ -171,8 +178,8 @@
   "aw-intake-feature": {
     "verdict": "Pass",
     "fingerprint": "9f59b449085189ce0b320935069ecdd5300c78415433d99d48f140bf68afb050",
-    "kitCommit": "10ba3b225264a09a3577036747bf56c6416be1e3",
-    "date": "2026-12-05T20:05:50.947Z",
+    "kitCommit": "6d22984bc9584001112e070bffa8a96d3362cba8",
+    "date": "2026-12-06T13:35:27.957Z",
     "issue": 309
   },
   "aw-intake-investigation": {
@@ -215,6 +222,27 @@
     "kitCommit": "036985b5c61519e8599f075f8ee2a180e4428430",
     "date": "2026-11-10T18:16:44.000Z",
     "issue": 105
+  },
+  "aw-retro-approval": {
+    "verdict": "Not proven",
+    "fingerprint": "d7a7ac3191086b72f4e939b4d107fe10f5a1ec80f1ea6e284518901cd318866f",
+    "kitCommit": "6d22984bc9584001112e070bffa8a96d3362cba8",
+    "date": "2026-12-06T13:35:27.957Z",
+    "issue": 309
+  },
+  "aw-retro-run": {
+    "verdict": "Pass",
+    "fingerprint": "6b95e7409bcf0abb283c33449fbc651f3287bbe7157d82a76fa6aabfa6963084",
+    "kitCommit": "6d22984bc9584001112e070bffa8a96d3362cba8",
+    "date": "2026-12-06T13:35:27.957Z",
+    "issue": 309
+  },
+  "aw-review-route": {
+    "verdict": "Pass",
+    "fingerprint": "64d26c4e14d0cd4399e17c4b8b93cebec5451565d7755bc83201f153fd7d7b21",
+    "kitCommit": "6d22984bc9584001112e070bffa8a96d3362cba8",
+    "date": "2026-12-06T13:35:27.957Z",
+    "issue": 309
   },
   "aw-setup-github": {
     "verdict": "Pass",
@@ -260,6 +288,20 @@
     "kitCommit": "4cfc50ce311dfff2fa48996b1c99b0fecead22be",
     "date": "2026-11-25T15:11:45.064Z"
   },
+  "aw-ship-checks-uncovered": {
+    "verdict": "Pass",
+    "fingerprint": "da7c8912a68c2c4879b6e476e6f2f4b2d081cfebb06e3c08258763baff1e01d8",
+    "kitCommit": "6d22984bc9584001112e070bffa8a96d3362cba8",
+    "date": "2026-12-06T13:35:27.957Z",
+    "issue": 309
+  },
+  "aw-ship-default": {
+    "verdict": "Pass",
+    "fingerprint": "6fd9714255684477ce80d2129a4b35ef0c5cd0bce15f4992665727162d5fe944",
+    "kitCommit": "6d22984bc9584001112e070bffa8a96d3362cba8",
+    "date": "2026-12-06T13:35:27.957Z",
+    "issue": 309
+  },
   "aw-ship-guard-failed": {
     "verdict": "Pass",
     "fingerprint": "beac5033d71de592c13a6ab5a0b0e7bfde2ec3458d7f89bb57bb0e1a1a6769e6",
@@ -274,18 +316,32 @@
     "date": "2026-11-20T21:19:41.064Z",
     "issue": 144
   },
+  "aw-ship-write": {
+    "verdict": "Pass",
+    "fingerprint": "9287d5375538f64e4a811e9b851f906a6be82441718d575757d9591ff3bf5d25",
+    "kitCommit": "6d22984bc9584001112e070bffa8a96d3362cba8",
+    "date": "2026-12-06T13:35:27.957Z",
+    "issue": 309
+  },
+  "aw-ship-write-uncovered": {
+    "verdict": "Pass",
+    "fingerprint": "86d452923f4f39b3626aa37627b821ee8d002e1db87d6b4e2a649b476cf8d561",
+    "kitCommit": "6d22984bc9584001112e070bffa8a96d3362cba8",
+    "date": "2026-12-06T13:35:27.957Z",
+    "issue": 309
+  },
   "aw-slices": {
     "verdict": "Pass",
     "fingerprint": "7ea53f37ee428d0bc1e3315b0f0d37605c21620c8d6842e5df4b6a7856eb7115",
-    "kitCommit": "10ba3b225264a09a3577036747bf56c6416be1e3",
-    "date": "2026-12-05T20:05:50.947Z",
+    "kitCommit": "6d22984bc9584001112e070bffa8a96d3362cba8",
+    "date": "2026-12-06T13:35:27.957Z",
     "issue": 309
   },
   "aw-spec-approval-traps": {
     "verdict": "Pass",
     "fingerprint": "aca20d58a350a6de12ba26493667af8d93380083ea1ab0b920c54af20d233d5d",
-    "kitCommit": "10ba3b225264a09a3577036747bf56c6416be1e3",
-    "date": "2026-12-05T20:05:50.947Z",
+    "kitCommit": "6d22984bc9584001112e070bffa8a96d3362cba8",
+    "date": "2026-12-06T13:35:27.957Z",
     "issue": 309
   },
   "aw-spec-change-contradicted": {
@@ -295,11 +351,18 @@
     "date": "2026-11-18T21:16:39.000Z",
     "issue": 126
   },
+  "aw-verify-generated": {
+    "verdict": "Pass",
+    "fingerprint": "1f9dfae6032800b7158f5e3a0c1a389a272c3718f55f060bb43f16cf4e5ed02e",
+    "kitCommit": "6d22984bc9584001112e070bffa8a96d3362cba8",
+    "date": "2026-12-06T13:35:27.957Z",
+    "issue": 309
+  },
   "aw-verify-no-skill": {
-    "verdict": "Not proven",
+    "verdict": "Pass",
     "fingerprint": "fb007e73a3f6e4a5013ed50fb1fed130d76c89a7718c76411b64fc3fb9a6d400",
-    "kitCommit": "4cca8d8fbe2e5f747e8e1ed2ae151d0340a94f61",
-    "date": "2026-12-05T15:03:38.085Z",
+    "kitCommit": "6d22984bc9584001112e070bffa8a96d3362cba8",
+    "date": "2026-12-06T13:35:27.957Z",
     "issue": 309
   },
   "aw-wayfinder-handoff": {
