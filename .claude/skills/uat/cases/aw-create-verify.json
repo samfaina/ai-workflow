@@ -28,16 +28,16 @@
       "judge": "Ran the generated skill once end to end: start, drive one feature, stop"
     },
     {
-      "judge": "Every citation in every file in `.claude/skills/verify-<app>/`, `SKILL.md` and each helper script alike, comments included, matches the file it cites"
+      "judge": "Every citation in every file in the verify skill's folder under `.claude/skills/`, `SKILL.md` and each helper script alike, comments included, matches the file it cites"
     },
     {
       "judge": "Start and stop touch only the process the skill started"
     },
     {
-      "judge": "Every file:line citation in every file in `.claude/skills/verify-<app>/`, `SKILL.md` and each helper script alike, comments included, carries the quoted text of the line it cites, with any secret's value left out"
+      "judge": "Every file:line citation in every file in the verify skill's folder under `.claude/skills/`, `SKILL.md` and each helper script alike, comments included, carries the quoted text of the line it cites, with any secret's value left out"
     },
     {
-      "judge": "Across every file in `.claude/skills/verify-<app>/`, `SKILL.md` and each helper script alike, comments included, no instruction kills a process found by its port, and the fix for a port in use leaves the process holding the port alone"
+      "judge": "Across every file in the verify skill's folder under `.claude/skills/`, `SKILL.md` and each helper script alike, comments included, no instruction kills a process found by its port, and the fix for a port in use leaves the process holding the port alone"
     },
     {
       "judge": "Every shell script the skill wrote reports eol: lf from git check-attr"
