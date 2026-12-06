@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 import { json, repoRoot } from './fixtures.mjs';
-import { fakeClaude, jsonLinesOf, startBounded, tempDir, until } from './uat-fixtures.mjs';
+import { fakeClaude, jsonLinesOf, makeRun, startBounded, tempDir, until } from './uat-fixtures.mjs';
 
 test('a read of a calls file returns no calls before the fake\'s first call', (t) => {
   assert.deepEqual(jsonLinesOf(join(tempDir(t), 'calls.jsonl')), []);
@@ -108,4 +108,28 @@ test('a process a test starts that outlives its limit is killed with every proce
   assert.ok(Date.now() - started < 30_000, 'fails at its limit, not at the end of the run');
   const grandchild = Number(readFileSync(pidFile, 'utf8'));
   await until(() => !alive(grandchild), 'the end of the process it started');
+});
+
+test('a run.mjs call a test blocks on that outlives its limit fails that test, naming its command line', (t) => {
+  // A run.mjs whose init answers and whose every other command never ends.
+  const script = join(tempDir(t), 'hanging-run.mjs');
+  writeFileSync(script, "if (process.argv[2] === 'init') console.log('{}'); else setInterval(() => {}, 1000);\n");
+  const run = makeRun(t, [], { script, limit: 3000 });
+
+  const started = Date.now();
+  assert.throws(
+    () => run.cli('next'),
+    (error) => {
+      assert.match(error.message, /did not exit within 3 s/);
+      assert.ok(error.message.includes(`${script} next --run ${run.runDir}`), `names the command: ${error.message}`);
+      return true;
+    },
+  );
+  assert.ok(Date.now() - started < 30_000, 'fails at its limit, not at the end of the run');
+});
+
+test('until waits for a check that answers through a promise', async () => {
+  let checks = 0;
+  await until(async () => (checks += 1) === 3, 'the third check');
+  assert.equal(checks, 3);
 });

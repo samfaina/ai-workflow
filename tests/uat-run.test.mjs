@@ -2,13 +2,12 @@
 // throwaway source repo and throwaway UAT case files.
 
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import test from 'node:test';
 
 import { repoRoot } from './fixtures.mjs';
-import { caseFile, git, makeKit, makeRun, runScript } from './uat-fixtures.mjs';
+import { caseFile, git, makeKit, makeRun, runBounded, runScript } from './uat-fixtures.mjs';
 
 const kitRoot = repoRoot.replaceAll('\\', '/');
 
@@ -946,7 +945,7 @@ test('init without --run creates the run in UAT_TARGET, in a folder named after 
   const run = makeRun(t, [caseFile('a')]);
   const target = join(dirname(run.runDir), 'target');
   const env = { ...process.env, UAT_TARGET: target, UAT_SOURCE: run.source };
-  const result = spawnSync(process.execPath, [runScript, 'init', '--cases-dir', run.casesDir], { encoding: 'utf8', env });
+  const result = runBounded(process.execPath, [runScript, 'init', '--cases-dir', run.casesDir], { env });
 
   assert.equal(result.status, 0, result.stdout);
   const { run: runDir } = JSON.parse(result.stdout);
@@ -1248,7 +1247,7 @@ test('an option the command does not take is a usage error that names the option
 test('init given an option it does not take is a usage error and creates no run folder, rather than running every case', (t) => {
   const run = makeRun(t, [caseFile('a'), caseFile('b')]);
   const runDir = join(run.root, 'second-run');
-  const result = spawnSync(process.execPath, [runScript, 'init', '--run', runDir, '--source', run.source, '--cases-dir', run.casesDir, '--case', 'a'], { encoding: 'utf8' });
+  const result = runBounded(process.execPath, [runScript, 'init', '--run', runDir, '--source', run.source, '--cases-dir', run.casesDir, '--case', 'a']);
 
   assert.equal(result.status, 2);
   assert.match(result.stderr, /init takes no option --case/);
@@ -1258,7 +1257,7 @@ test('init given an option it does not take is a usage error and creates no run 
 test('init refuses a --cases list naming a case the cases folder does not hold, and creates no run folder', (t) => {
   const run = makeRun(t, [caseFile('a'), caseFile('b')]);
   const runDir = join(run.root, 'second-run');
-  const result = spawnSync(process.execPath, [runScript, 'init', '--run', runDir, '--source', run.source, '--cases-dir', run.casesDir, '--cases', 'a,nosuch,other'], { encoding: 'utf8' });
+  const result = runBounded(process.execPath, [runScript, 'init', '--run', runDir, '--source', run.source, '--cases-dir', run.casesDir, '--cases', 'a,nosuch,other']);
 
   assert.equal(result.status, 1);
   const output = JSON.parse(result.stdout);
@@ -1286,7 +1285,7 @@ test('--source belongs to init, while UAT_SOURCE still gives init its source', (
 
   const runDir = join(run.root, 'from-env');
   const env = { ...process.env, UAT_SOURCE: run.source };
-  const init = spawnSync(process.execPath, [runScript, 'init', '--run', runDir, '--cases-dir', run.casesDir], { encoding: 'utf8', env });
+  const init = runBounded(process.execPath, [runScript, 'init', '--run', runDir, '--cases-dir', run.casesDir], { env });
   assert.equal(init.status, 0, init.stderr);
   assert.equal(JSON.parse(init.stdout).status, 'created');
 });
@@ -1294,7 +1293,7 @@ test('--source belongs to init, while UAT_SOURCE still gives init its source', (
 test('the usage message lists each command with the options it takes, as the script\'s header comment does', () => {
   const squeeze = (line) => line.trim().replace(/\s+/g, ' ');
   const header = readFileSync(runScript, 'utf8').split('\n').filter((line) => line.startsWith('//   node run.mjs ')).map((line) => squeeze(line.slice(2)));
-  const result = spawnSync(process.execPath, [runScript], { encoding: 'utf8' });
+  const result = runBounded(process.execPath, [runScript]);
   const listed = result.stderr.split('\n').filter((line) => line.trim().startsWith('node run.mjs ')).map(squeeze);
 
   assert.equal(result.status, 2);
@@ -1305,7 +1304,7 @@ test('the usage message lists each command with the options it takes, as the scr
 test('only init falls back to UAT_TARGET: another command without --run is a usage error', (t) => {
   const run = makeRun(t, [caseFile('a')]);
   const env = { ...process.env, UAT_TARGET: dirname(run.runDir) };
-  const result = spawnSync(process.execPath, [runScript, 'next'], { encoding: 'utf8', env });
+  const result = runBounded(process.execPath, [runScript, 'next'], { env });
 
   assert.equal(result.status, 2);
 });
