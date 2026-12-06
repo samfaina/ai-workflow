@@ -584,8 +584,8 @@ test('a start launches one batch at main, as a detached unattended run in the qu
   assert.ok(sameFolder(dirname(folder), kit.target), 'a run folder of its own under UAT_TARGET');
   assert.match(run, /^\d{8}-a$/);
   // Its call logged is enough: the run is alive at main and outlives the board
-  // whether or not its turn has begun its wait, and a held written before the
-  // turn is taken only ends the turn at once.
+  // whether or not its turn has begun its wait, and a `held` written before
+  // the turn is taken only ends the turn at once.
   await until(() => claude.sessions().length === 1, 'the case session of a');
   const [underWay] = (await stateOf(url)).runs;
   assert.deepEqual({ run: underWay.run, by: underWay.by, ref: underWay.ref, alive: underWay.alive }, { run, by: 'board', ref: 'main', alive: true });
@@ -677,8 +677,8 @@ test('a start at another ref runs the batch in the worktree brought to that ref,
   assert.equal(started.status, 200, JSON.stringify(started.body));
   assert.deepEqual([started.body.ref, started.body.commit], ['ticket', ticket]);
   // Its call logged is enough: the state shows the run at ticket and the
-  // worktree is at ticket whether or not its turn has begun its wait, and a held
-  // written before the turn is taken only ends the turn at once.
+  // worktree is at ticket whether or not its turn has begun its wait, and a
+  // `held` written before the turn is taken only ends the turn at once.
   await until(() => claude.sessions().length === 1, 'the case session of a');
   assert.deepEqual((await stateOf(url)).runs.map(({ run, ref }) => ({ run, ref })), [{ run: started.body.run, ref: 'ticket' }]);
   assert.equal(git(join(kit.target, 'worktree'), 'rev-parse', 'HEAD'), ticket);
@@ -716,7 +716,7 @@ test('while an unattended run is under way, a start of a batch or of the queue i
   assert.equal(existsSync(join(kit.target, 'stop-request.json')), false);
 
   // Its call logged is enough: nothing comes between it and the release, and a
-  // held written before the turn is taken only ends the turn at once.
+  // `held` written before the turn is taken only ends the turn at once.
   await until(() => claude.sessions().length === 1, 'the case session of a');
   writeFileSync(held, '');
   await ended(started.body.folder);
@@ -808,7 +808,7 @@ test('the board answers that the queue started, with its pid, once queue.json na
   assert.equal(started.body.status, 'started');
   assert.equal(hold.pid, started.body.pid);
   // Its call logged is enough: nothing comes between it and the release, and a
-  // held written before the turn is taken only ends the turn at once.
+  // `held` written before the turn is taken only ends the turn at once.
   await until(() => claude.sessions().length === 1, 'the case session of a');
   writeFileSync(held, '');
   await until(() => !existsSync(join(kit.target, 'queue.json')), 'the end of the queue');
@@ -825,7 +825,7 @@ test('a second start while the board waits for the queue it started is refused, 
   for (const answer of answers.filter((each) => each !== started[0])) assert.equal(answer.status, 409, JSON.stringify(answer.body));
   if (started[0].body.pid !== undefined) assert.equal(readJson(join(kit.target, 'queue.json')).pid, started[0].body.pid);
   // Its call logged is enough: nothing comes between it and the release, and a
-  // held written before the turn is taken only ends the turn at once.
+  // `held` written before the turn is taken only ends the turn at once.
   await until(() => claude.sessions().length === 1, 'the case session of a');
   writeFileSync(held, '');
   await until(() => !existsSync(join(kit.target, 'queue.json')), 'the end of the queue');
