@@ -479,7 +479,10 @@ function replyPrompt(step, text) {
 
 // Collapses whitespace and drops inline Markdown marks, so that a quoted
 // recommendation matches the turn's text across line breaks, and whether or
-// not the quote keeps the agent's backticks or emphasis.
+// not the quote keeps the agent's backticks or emphasis. The quote is copied
+// text, the one exception docs/adr/0020-uat-judgements-name-things-by-number.md
+// names: a recommendation exists only in the agent's prose, so the prompt has
+// no number to give it.
 const squeezed = (text) => text.replace(/[`*_]/g, '').replace(/\s+/g, ' ').trim();
 const filled = (value) => typeof value === 'string' && value.trim() !== '';
 

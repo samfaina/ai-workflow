@@ -295,7 +295,7 @@ test("record refuses without a check, and with a judge criterion left ungraded o
   assert.match(record(run, pass()).output.message, /check/);
 
   run.cli('check');
-  assert.equal(record(run, pass()).output.message, 'judge criteria not graded: 1');
+  assert.equal(record(run, pass()).output.message, 'judge criteria not graded: 1 "Criterion A"');
   assert.equal(record(run, pass({ judge: [graded(1, { evidence: '' })] })).output.message, 'no evidence for criterion 1: Criterion A');
 
   const accepted = record(run, pass({ judge: [graded(1)] }));
@@ -319,19 +319,19 @@ test("record takes each judge criterion by its number, whatever text the grade g
   ]);
 });
 
-test('record refuses a judge list that leaves a number out, gives one twice or gives one the case does not have, naming every such number at once', (t) => {
+test("record refuses a judge list that leaves a number out, gives one twice or gives one the case does not have, naming every such criterion at once by its number and the case's text", (t) => {
   const run = makeRun(t, [threeCriteria()]);
   run.cli('next');
   run.cli('check');
   const refusal = (judge) => record(run, pass({ judge })).output.message;
 
-  assert.equal(refusal([graded(1), graded(3)]), 'judge criteria not graded: 2');
-  assert.equal(refusal([graded(1), graded(2), graded(2), graded(3)]), 'judge criteria graded twice: 2');
+  assert.equal(refusal([graded(1), graded(3)]), 'judge criteria not graded: 2 "Criterion B"');
+  assert.equal(refusal([graded(1), graded(2), graded(2), graded(3)]), 'judge criteria graded twice: 2 "Criterion B"');
   assert.equal(refusal([graded(1), graded(2), graded(3), graded(7)]), 'judge criteria not in the case: 7');
   assert.equal(refusal([graded(1), graded(2), graded(3), graded(7), graded(7)]), 'judge criteria not in the case: 7');
   assert.equal(refusal({ 1: graded(1) }), 'judge must be a list: one entry per criterion, each with its number as id');
-  assert.equal(refusal([graded(1), graded(1), graded(7), graded(0)]), 'judge criteria not graded: 2, 3; graded twice: 1; not in the case: 7, 0');
-  assert.equal(refusal([graded(1), graded(2), { criterion: 'Criterion C', result: 'pass', evidence: '"seen"' }]), 'judge criteria not graded: 3; not in the case: an entry with no id');
+  assert.equal(refusal([graded(1), graded(1), graded(7), graded(0)]), 'judge criteria not graded: 2 "Criterion B", 3 "Criterion C"; graded twice: 1 "Criterion A"; not in the case: 7, 0');
+  assert.equal(refusal([graded(1), graded(2), { criterion: 'Criterion C', result: 'pass', evidence: '"seen"' }]), 'judge criteria not graded: 3 "Criterion C"; not in the case: an entry with no id');
   assert.equal(existsSync(join(run.runDir, 'results', 'c1.json')), false, 'nothing was recorded');
 });
 

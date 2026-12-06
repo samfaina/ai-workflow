@@ -37,13 +37,17 @@ export function validateGrades(grades, uatCase, assertionResults, checks) {
 
 // The `entries` of a grade's `judge` matched to the case's `criteria` by
 // number, as `{ criterion, result, evidence }` in the case's order. Refuses,
-// in one message, every number left out, given twice or not in the case, and
-// then every criterion graded without evidence.
+// in one message, every criterion left out or given twice, each by its number
+// and the case's text, and every number not in the case, then every criterion
+// graded without evidence. The driver quotes a refusal in the evidence of a
+// grade refused twice, which the morning review reads, so the text is there
+// beside each number (GRADING.md, Clarity).
 function matchJudgeEntries(entries, criteria) {
   const known = new Set(criteria.map(({ id }) => id));
   const given = entries.map((entry) => entry?.id);
-  const missing = criteria.filter(({ id }) => !given.includes(id)).map(({ id }) => id);
-  const twice = [...known].filter((id) => given.filter((g) => g === id).length > 1);
+  const named = ({ id, criterion }) => `${id} "${criterion}"`;
+  const missing = criteria.filter(({ id }) => !given.includes(id)).map(named);
+  const twice = criteria.filter(({ id }) => given.filter((g) => g === id).length > 1).map(named);
   const unknown = [...new Set(given.filter((id) => !known.has(id)).map((id) => (id === undefined ? 'an entry with no id' : JSON.stringify(id))))];
   const problems = [
     ...(missing.length > 0 ? [`not graded: ${missing.join(', ')}`] : []),

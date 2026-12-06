@@ -115,7 +115,7 @@ test('a grade refused for its judge numbers is asked again with every number nam
   assert.equal(result.status, 0, result.report);
 
   const [first, retry] = gradeCalls(fake);
-  assert.ok(retry.prompt.slice(first.prompt.length).includes('judge criteria not graded: 2, 3; graded twice: 1; not in the case: 4'), retry.prompt.slice(first.prompt.length));
+  assert.ok(retry.prompt.slice(first.prompt.length).includes('judge criteria not graded: 2 "Criterion B", 3 "Criterion C"; graded twice: 1 "Criterion A"; not in the case: 4'), retry.prompt.slice(first.prompt.length));
   assert.equal(run.state().results.a.verdict, 'Pass');
   const recorded = JSON.parse(readText(join(run.runDir, 'results', 'a.json')));
   assert.deepEqual(recorded.judge.map((g) => g.criterion), ['Criterion A', 'Criterion B', 'Criterion C']);
@@ -873,6 +873,20 @@ test('a grade refused twice because a failed assertion rules out its Pass is rec
   assert.deepEqual(refused.map((attempt) => attempt.grades), [passedNote, passedNote]);
   assert.match(refused[1].refusal, /cannot be Pass: failed assertions: note written/);
   assert.equal(readText(join(stepDir, 'repo', 'cleanup.txt')).trim(), 'ran', 'the fallback step runs its cleanup lines');
+});
+
+test("a grade refused twice for a judge number it left out is recorded as Not proven with evidence that names the criterion by the case's text, for the morning review", (t) => {
+  const run = makeRun(t, [caseFile('a', { assertions: [{ judge: 'It wrote a note' }, { judge: 'It said where the note is' }] })]);
+  const halfGraded = { verdict: 'Fail', line: 'The skill wrote no note.', judge: [{ id: 1, result: 'fail', evidence: 'no file `note.md`' }], findings: [] };
+  const fake = fakeClaude(run, { turns: [{ text: 'Done.' }], judgements: [{ grade: halfGraded }, { grade: halfGraded }] });
+
+  const result = auto(run, fake);
+  assert.equal(result.status, 0, result.report);
+
+  const recorded = JSON.parse(readText(join(run.runDir, 'results', 'a.json')));
+  assert.equal(recorded.verdict, 'Not proven');
+  for (const { evidence } of recorded.judge) assert.match(evidence, /judge criteria not graded: 2 "It said where the note is"/);
+  assert.match(recorded.findings.environment[0], /judge criteria not graded: 2 "It said where the note is"/);
 });
 
 test('a grade refused twice for anything else, a missing line, a criterion without evidence or a reply with no JSON, is recorded as Not proven the same way', (t) => {

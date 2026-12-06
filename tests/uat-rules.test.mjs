@@ -236,7 +236,7 @@ describe('GRADING.md', () => {
   test('states the clarity rule among its rules and names every text written for review', () => {
     const clarity = textSection(grading, '### Clarity');
     assert.match(textSection(grading, '## Rules'), /### Clarity/, 'the clarity rule is a grading rule');
-    for (const text of [/a case's `line`/, /each criterion's evidence/, /the review of a run/, /the batch's results comment/]) {
+    for (const text of [/a case's `line`/, /each criterion's evidence/, /the review of a run/, /the batch's results comment/, /A refusal of grades is read in review too[^.]*: it names each `judge` criterion by the case's text beside its number/]) {
       assert.match(clarity, text, text.source);
     }
     assert.match(clarity, /make sense to someone who does not know the kit/);

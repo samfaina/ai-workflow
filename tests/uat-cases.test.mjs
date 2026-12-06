@@ -125,6 +125,15 @@ test('no judge criterion holds a placeholder, since neither a reader nor the gra
   assert.match(readFileSync(join(skillDir, 'CASE-FORMAT.md'), 'utf8'), /Write it with no placeholder/);
 });
 
+test("a judge criterion sits in the case's own assertions, never in a turn's, since only the case's are graded", () => {
+  for (const c of cases) {
+    for (const [index, turn] of (c.turns ?? []).entries()) {
+      assert.ok(!(turn.assertions ?? []).some((a) => a.judge), `${c.id}: turn ${index + 1} holds a judge criterion, which no grade reads: move it to the case's assertions`);
+    }
+  }
+  assert.match(readFileSync(join(skillDir, 'CASE-FORMAT.md'), 'utf8'), /A turn's `assertions` are checked when the turn ends, and hold no `judge` criterion/);
+});
+
 test('each case starts from a restore point or continues an earlier session', () => {
   for (const c of cases) {
     assert.ok(Boolean(c.from) !== Boolean(c.continues), `${c.id}: needs exactly one of from and continues`);
