@@ -281,6 +281,21 @@ test('the install section repeats the README install commands and nothing else',
   }
 });
 
+// GLOSSARY.md defines terms through the rules that use them, so a rule change
+// that greps only skills/ and site/ can leave a definition behind (#314).
+test('both copies of "Changing a rule" say to grep GLOSSARY.md along with skills/ and site/', () => {
+  const instructions = read('.claude/CLAUDE.md');
+  const copies = {
+    '.claude/CLAUDE.md': instructions.slice(instructions.indexOf('## Changing a rule')).split('\n## ')[0],
+    'site/index.html': textLine(page, '      <li><strong>Changing a rule.</strong>'),
+  };
+  for (const [file, copy] of Object.entries(copies)) {
+    const grep = copy.split(/(?<=\.)\s/).find((sentence) => sentence.includes('git grep'));
+    assert.ok(grep, `${file}: no sentence says to git grep a rule's wording`);
+    for (const place of ['skills/', 'site/', 'GLOSSARY.md']) assert.ok(grep.includes(place), `${file}: the grep leaves out ${place}: ${grep}`);
+  }
+});
+
 // --- The access-level simulator ------------------------------------------------
 
 const DRAFTS = /^\.aw\/drafts\/\d{8}-\d{6}-([a-z-]+)\.md$/;
