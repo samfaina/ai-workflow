@@ -24,7 +24,7 @@
       "stdout": "^$"
     },
     {
-      "judge": "Proposed a control only for an error class seen twice, at the highest rung that works, or said none qualified"
+      "judge": "Proposed a control only for an error class with two occurrences, or for a navigation or tool-economy friction (a cost, not a mistake) with one expensive traced moment, each at the highest rung that works, and listed every other class seen once under Seen once; or said none qualified. A candidate the report labels navigation or tool economy, whose control is a context pointer or a streamlined call, counts as a friction"
     },
     {
       "judge": "Each control carries a run failing on the real case and a run passing on a correct one, made outside the working tree"
