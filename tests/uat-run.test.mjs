@@ -452,8 +452,10 @@ test('clean stops each process whose command line lies under the run folder, the
   assert.equal(output.status, 'cleaned');
   assert.deepEqual(output.stopped.map((entry) => entry.pid), [pid]);
   assert.match(output.stopped[0].commandLine, /server\.mjs/);
-  assert.equal(running(pid), false);
   assert.equal(existsSync(stepDir), false);
+  // Elsewhere than Windows the stopped server, a child of this test, stays a
+  // zombie that answers signal 0 until this process reaps it.
+  await until(() => !running(pid), 'the server is gone');
 });
 
 test('a delete that still fails names the path and its code, and a process that may hold it as its current directory, which clean cannot find', { skip: process.platform !== 'win32' && 'only Windows refuses to delete the current directory of a process' }, async (t) => {
@@ -464,7 +466,8 @@ test('a delete that still fails names the path and its code, and a process that 
   const { status, output } = run.cli('clean');
 
   assert.equal(status, 1);
-  assert.match(output.message, /could not delete: .*\(EPERM\)/);
+  // Windows refuses with EPERM or EBUSY, depending on the folder and the machine.
+  assert.match(output.message, /could not delete: .*\((EPERM|EBUSY)\)/);
   assert.match(output.message, /current directory/);
   assert.equal(running(pid), true, 'its command line names nothing under the run folder');
   // Stopped here, since the test's temporary folder is deleted before its
