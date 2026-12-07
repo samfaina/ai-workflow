@@ -52,6 +52,7 @@ import { fileURLToPath } from 'node:url';
 import { asJson, claude, claudeCommand, judgement, RefusedTwice, section, tail } from './claude.mjs';
 import { now, STOP_REASONS, stopReason } from './clock.mjs';
 import { readCase } from './fingerprint.mjs';
+import { gitResult } from './git.mjs';
 import { githubRepo } from './github-repo.mjs';
 import { assertionResultsOf, failedAssertions, judgeCriteria, uncheckedTurns, VERDICTS } from './grades.mjs';
 import { readJson, writeJson } from './json-file.mjs';
@@ -699,7 +700,7 @@ export function needsGitHub(loadCase, uatCase, seen = new Set()) {
   return Boolean(uatCase.continues) && !seen.has(uatCase.continues) && needsGitHub(loadCase, loadCase(uatCase.continues), seen);
 }
 
-const gitOut = (dir, ...args) => spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', windowsHide: true }).stdout?.trim() ?? '';
+const gitOut = (dir, ...args) => gitResult(dir, args).stdout?.trim() ?? '';
 
 // The scratch repo, as `owner/name`: the GitHub repo the source clone's remote
 // names, origin first. Null when it has no GitHub remote.
