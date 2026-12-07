@@ -138,6 +138,11 @@ export function childProcessCalls(code) {
       if (local) callees.push(literally(local));
     }
   }
+  // A name a callee is assigned to whole, not called, reads as a callee too.
+  if (callees.length > 0) {
+    const assigned = new RegExp(String.raw`\b(?:const|let|var)\s+([\w$]+)\s*=\s*(?:${callees.join('|')})\s*(?=[;,)\n]|$)`, 'g');
+    for (const [, alias] of [...code.matchAll(assigned)]) callees.push(literally(alias));
+  }
   const loads = [...code.matchAll(loadsChildProcess())].map((match) => match.index);
   const calls = [];
   if (callees.length > 0) {
@@ -183,13 +188,15 @@ export function passesOption(args, option, objects = []) {
 }
 
 // The names of the constants in code from codeOf whose object literal holds
-// `option`, a pattern of its key and value, of its own. A name counts
-// wherever it is in the file, whichever scope it is declared in.
+// `option`, a pattern of its key and value, of its own. The guard does not
+// follow scopes, so a name counts only when each constant of that name in
+// the file, whichever scope it is declared in, is such an object.
 export function objectsWith(code, option) {
-  const names = [];
-  for (const declared of code.matchAll(/\bconst\s+([\w$]+)\s*=\s*\{/g)) {
-    const open = declared.index + declared[0].length;
-    if (passesOption(code.slice(open - 1, closing(code, open)), option)) names.push(declared[1]);
+  const holds = new Map();
+  for (const declared of code.matchAll(/\bconst\s+([\w$]+)\s*=\s*/g)) {
+    const open = declared.index + declared[0].length + 1;
+    const held = code[open - 1] === '{' && passesOption(code.slice(open - 1, closing(code, open)), option);
+    holds.set(declared[1], held && holds.get(declared[1]) !== false);
   }
-  return names;
+  return [...holds].filter(([, held]) => held).map(([name]) => name);
 }

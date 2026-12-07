@@ -87,3 +87,22 @@ test('the guard follows a default and a namespace import of node:child_process, 
 
   assert.deepEqual(windowedCalls('f.mjs', source).map((problem) => problem.split(': ')[0]), ['f.mjs:3', 'f.mjs:5', 'f.mjs:6']);
 });
+
+test('the guard follows a name a call of node:child_process is assigned to, and a constant of options only when each constant of that name holds windowsHide: true', () => {
+  const source = [
+    "import { spawnSync } from 'node:child_process';",
+    'const run = spawnSync;',
+    "export const aliased = () => run('git', []);",
+    "export const aliasedHidden = () => run('git', [], { windowsHide: true });",
+    'function first() {',
+    "  const options = { windowsHide: true };",
+    "  return spawnSync('git', [], options);",
+    '}',
+    'function second() {',
+    "  const options = { cwd: '.' };",
+    "  return spawnSync('git', [], options);",
+    '}',
+  ].join('\n');
+
+  assert.deepEqual(windowedCalls('f.mjs', source).map((problem) => problem.split(': ')[0]), ['f.mjs:3', 'f.mjs:7', 'f.mjs:11']);
+});
