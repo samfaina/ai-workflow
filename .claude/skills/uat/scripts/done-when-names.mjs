@@ -6,7 +6,7 @@
 
 import { execFileSync } from 'node:child_process';
 
-const git = (...args) => execFileSync('git', args, { encoding: 'utf8' });
+const git = (...args) => execFileSync('git', args, { encoding: 'utf8', windowsHide: true });
 
 const criteria = git('log', '-1', '--format=%B', '--grep=Done when:')
   .split('\n')

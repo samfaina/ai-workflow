@@ -50,7 +50,7 @@ export function claude(args, { cwd, input, env = process.env, stdoutFile }) {
   const { command, argv, windowsVerbatimArguments } = claudeCommand(args);
   const out = stdoutFile ? openSync(stdoutFile, 'w') : 'pipe';
   try {
-    const result = spawnSync(command, argv, { cwd, env, input, encoding: 'utf8', stdio: ['pipe', out, 'pipe'], windowsVerbatimArguments, maxBuffer: 64 * 1024 * 1024 });
+    const result = spawnSync(command, argv, { cwd, env, input, encoding: 'utf8', stdio: ['pipe', out, 'pipe'], windowsVerbatimArguments, windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
     if (result.error) throw new Refused(`claude did not start: ${result.error.message}`);
     return result;
   } finally {

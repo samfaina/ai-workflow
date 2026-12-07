@@ -82,7 +82,7 @@ function isInside(path, root = workdir, from = workdir) {
 }
 
 function gitOut(dir, args) {
-  const result = spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8' });
+  const result = spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', windowsHide: true });
   return result.status === 0 ? result.stdout.trim() : null;
 }
 

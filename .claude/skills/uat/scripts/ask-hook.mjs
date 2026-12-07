@@ -141,7 +141,7 @@ function refusalOf(value, questions, entries, checks) {
 
 // Records a drift answer in the case file, as the conductor does.
 function recordDrift(runDir, when, intent, reason) {
-  const result = spawnSync(process.execPath, [runScript, 'drift', '--run', runDir, '--when', when, '--intent', intent, '--reason', reason], { encoding: 'utf8' });
+  const result = spawnSync(process.execPath, [runScript, 'drift', '--run', runDir, '--when', when, '--intent', intent, '--reason', reason], { encoding: 'utf8', windowsHide: true });
   if (result.status !== 0) throw new Refused(`run.mjs drift failed: ${(result.stdout || result.stderr).trim()}`);
 }
 
