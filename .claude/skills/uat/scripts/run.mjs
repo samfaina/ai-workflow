@@ -87,7 +87,7 @@ import { CUT_OFF, cutOffAt, now, STOP_REASONS, stopReason } from './clock.mjs';
 import { CLOSING_FILE, closeStep } from './closing.mjs';
 import { auto, needsGitHub, PAUSE_FILE, QUOTA_STOPS, requirePwsh, thresholdsOf } from './driver.mjs';
 import { caseFileOf, fingerprint, fixtureFile, readCase, skillFolderOf } from './fingerprint.mjs';
-import { git, gitOutput, gitResult, tryGit } from './git.mjs';
+import { fetchRef, git, gitOutput, tryGit } from './git.mjs';
 import { assertionResultsOf, judgeCriteria, SKIPPED, validateGrades } from './grades.mjs';
 import { alive, holderOf, takeHold } from './hold.mjs';
 import { readJson, readJsonOrNull, writeJson } from './json-file.mjs';
@@ -1038,14 +1038,6 @@ function readyToStart(target, command) {
 const CASE_ID = /^[A-Za-z0-9][\w.-]*$/;
 const REF_NAME = /^(?!.*\.\.)[A-Za-z0-9][\w./-]*$/;
 
-// The commit of `ref` on origin, fetched into this checkout's repo, or a
-// refusal when origin has no such ref.
-function fetchRef(ref) {
-  const fetched = gitResult(kitRoot, ['fetch', '-q', 'origin', ref]);
-  if (fetched.status !== 0) throw new Refused(`origin has no ref ${ref}, so no run started: push it there first (${fetched.stderr.trim()})`);
-  return git(kitRoot, ['rev-parse', '--verify', 'FETCH_HEAD^{commit}']);
-}
-
 // The batch a board request names as "cases", its --cases list, as a string
 // such as "a,b" or a list of case ids: the ids, or a refusal that names the
 // request, `what`.
@@ -1069,7 +1061,7 @@ function startBatch(target, body) {
   readyToStart(target, 'auto');
   const { release } = holdTarget(target, { again: BOARD_AGAIN });
   try {
-    const commit = fetchRef(ref);
+    const commit = fetchRef(kitRoot, ref);
     const worktree = queueWorktree(target, commit);
     const casesDir = join(worktree, relative(kitRoot, join(skillDir, 'cases')));
     const missing = cases.filter((id) => !existsSync(caseFileOf(casesDir, id)));

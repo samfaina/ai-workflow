@@ -10,7 +10,7 @@ import test from 'node:test';
 import { childProcessCalls, codeOf, located } from './child-process-calls.mjs';
 import { repoRoot } from './fixtures.mjs';
 import { git as fixtureGit, skillDir, tempDir } from './uat-fixtures.mjs';
-import { git, gitOutput, gitResult, tryGit } from '../.claude/skills/uat/scripts/git.mjs';
+import { fetchRef, git, gitOutput, gitResult, tryGit } from '../.claude/skills/uat/scripts/git.mjs';
 import { Refused } from '../.claude/skills/uat/scripts/refused.mjs';
 
 // A repo with one commit whose working tree holds one changed file.
@@ -40,10 +40,64 @@ test('git and gitOutput throw a refusal that names the command, the folder and w
   }
 });
 
+// Runs `body` with a PATH on which git cannot be found, so that git cannot
+// start, and gives the PATH back after it.
+function withoutGit(body) {
+  const path = process.env.PATH;
+  process.env.PATH = '';
+  try {
+    return body();
+  } finally {
+    process.env.PATH = path;
+  }
+}
+
+test('with git unable to start, git and gitOutput throw a refusal that names the command, the folder and why git did not start', (t) => {
+  const dir = repo(t);
+  for (const run of [git, gitOutput]) {
+    assert.throws(
+      () => withoutGit(() => run(dir, ['rev-parse', 'HEAD'])),
+      (error) => error instanceof Refused && error.message === `git rev-parse HEAD failed in ${dir}: git did not start: spawnSync git ENOENT`,
+    );
+  }
+});
+
 test('tryGit gives the trimmed output, or null when git fails', (t) => {
   const dir = repo(t);
   assert.equal(tryGit(dir, ['rev-parse', '--abbrev-ref', 'HEAD']), 'main');
   assert.equal(tryGit(dir, ['rev-parse', '--verify', 'nosuch']), null);
+});
+
+test('with git unable to start, tryGit gives null', (t) => {
+  const dir = repo(t);
+  assert.equal(withoutGit(() => tryGit(dir, ['rev-parse', '--abbrev-ref', 'HEAD'])), null);
+});
+
+// A repo as `repo` makes it, with an origin, a bare repo, that holds its main.
+function repoWithOrigin(t) {
+  const dir = repo(t);
+  const origin = tempDir(t);
+  fixtureGit(origin, 'init', '-q', '--bare', '-b', 'main');
+  fixtureGit(dir, 'remote', 'add', 'origin', origin);
+  fixtureGit(dir, 'push', '-q', 'origin', 'main');
+  return dir;
+}
+
+test('fetchRef gives the commit of a ref on origin, and refuses a ref origin has not', (t) => {
+  const dir = repoWithOrigin(t);
+  assert.equal(fetchRef(dir, 'main'), fixtureGit(dir, 'rev-parse', 'main'));
+  assert.throws(
+    () => fetchRef(dir, 'nowhere'),
+    (error) => error instanceof Refused && error.message.startsWith('origin has no ref nowhere, so no run started: push it there first ('),
+  );
+});
+
+test('with git unable to start, fetchRef refuses with why git did not start, not that origin has no such ref', (t) => {
+  const dir = repoWithOrigin(t);
+  assert.throws(
+    () => withoutGit(() => fetchRef(dir, 'main')),
+    (error) => error instanceof Refused && error.message === `git fetch -q origin main failed in ${dir}: git did not start: spawnSync git ENOENT`,
+  );
 });
 
 test('gitResult gives the whole result, in UTF-8, and adds the environment variables it is given to the process\'s own', (t) => {
