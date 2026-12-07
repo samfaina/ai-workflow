@@ -341,7 +341,7 @@ A UAT case with no passing run in the UAT ledger for what it holds now: it is ne
 _Avoid_: stale case, pending case
 
 **UAT batch**:
-The due UAT cases joined by the restore points and sessions they share, run together in a run folder of their own. Batches are derived from what is due, never declared by hand.
+The due UAT cases joined by the restore points and sessions they share, run together in a run folder of their own. Batches are derived from what is due, never declared by hand. A batch is known by its first case, the one its other cases start from: a retry that runs fewer or more of its cases is the same batch, and its issue tracks it still.
 _Avoid_: suite, group (a case's `group` is only its heading in the summary)
 
 **Unattended run**:
