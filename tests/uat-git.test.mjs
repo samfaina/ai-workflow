@@ -50,10 +50,16 @@ test('gitResult gives the whole result, in UTF-8, and adds the environment varia
   const dir = repo(t);
   const failed = gitResult(dir, ['rev-parse', '--verify', 'nosuch']);
   assert.notEqual(failed.status, 0);
-  assert.equal(typeof failed.stderr, 'string');
-  const ident = git(dir, ['var', 'GIT_AUTHOR_IDENT'], { GIT_AUTHOR_NAME: 'Ünï Côdé', GIT_AUTHOR_EMAIL: 'u@example.invalid' });
-  assert.match(ident, /^Ünï Côdé <u@example\.invalid> /);
-  assert.equal(gitResult(dir, ['var', 'GIT_AUTHOR_IDENT'], { GIT_AUTHOR_NAME: 'x', GIT_AUTHOR_EMAIL: 'x@x' }).status, 0);
+  assert.match(failed.stderr, /fatal/);
+  const ident = gitResult(dir, ['var', 'GIT_AUTHOR_IDENT'], { GIT_AUTHOR_NAME: 'Ünï Côdé', GIT_AUTHOR_EMAIL: 'u@example.invalid' });
+  assert.equal(ident.status, 0);
+  assert.match(ident.stdout, /^Ünï Côdé <u@example\.invalid> \d+ [+-]\d{4}\n$/);
+  assert.ok(gitResult(dir, ['var', 'GIT_AUTHOR_IDENT']).stdout.length > 0, 'without env, git still runs in the process\'s own environment');
+});
+
+test('git passes the environment variables it is given on to gitResult', (t) => {
+  const dir = repo(t);
+  assert.match(git(dir, ['var', 'GIT_COMMITTER_IDENT'], { GIT_COMMITTER_NAME: 'Q', GIT_COMMITTER_EMAIL: 'q@example.invalid' }), /^Q <q@example\.invalid> /);
 });
 
 // No UAT script but git.mjs runs `git -C <dir>` through a synchronous

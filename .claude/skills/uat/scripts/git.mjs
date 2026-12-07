@@ -1,9 +1,9 @@
 // Runs `git -C <dir> <args>` for the /uat skill's scripts. Every script that
-// runs git in a folder goes through this module, so the options each such
-// call needs live in one place: UTF-8 output, and windowsHide, since a
+// waits for git in a folder goes through this module, so the options each
+// such call needs live in one place: UTF-8 output, and windowsHide, since a
 // detached UAT run has no console and git would open a window of its own
-// (#340, #341). A git call that is not `git -C <dir>`, such as the review
-// step's bounded fetch, stays with its script.
+// (#340, #341). The review step's bounded fetch, an asynchronous spawn with a
+// timeout of its own, stays with its script.
 
 import { spawnSync } from 'node:child_process';
 

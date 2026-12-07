@@ -2,8 +2,8 @@
 // its imports of node:child_process, the calls of what it imports, and the
 // options each call passes. Text inside a string, a template, a regular
 // expression or a comment does not count. Not a test file itself: the guards
-// in uat-bounded-starts.test.mjs (#319) and uat-hidden-windows.test.mjs (#340)
-// use it.
+// in uat-bounded-starts.test.mjs (#319), uat-hidden-windows.test.mjs (#340)
+// and uat-git.test.mjs (#341) use it.
 
 // The names a file imports node:child_process by.
 const CHILD_PROCESS_NAMES = ['node:child_process', 'child_process'];
