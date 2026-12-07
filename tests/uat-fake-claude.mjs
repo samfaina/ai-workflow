@@ -219,7 +219,7 @@ for (const [index, tool] of (turn.tools ?? []).entries()) {
   if (decision.behavior === 'allow') {
     if (tool.git) {
       const args = tool.git.map((arg) => arg.replaceAll('{{CWD}}', cwd));
-      const ran = spawnSync('git', args, { cwd, encoding: 'utf8' });
+      const ran = spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true });
       if (ran.status !== 0) fail(`git ${args.join(' ')} failed: ${ran.stderr}`);
     }
     const { content, toolUseResult } = runTool(tool.name, decision.updatedInput ?? input);
@@ -260,7 +260,7 @@ emit({
 // its timeout: its exit status, stdout and stderr, and whether it timed out.
 function runHook(hook, input) {
   return new Promise((resolve) => {
-    const child = spawn(hook.command, { shell: true, cwd, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(hook.command, { shell: true, cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     let stdout = '';
     let stderr = '';
     let timedOut = false;
@@ -268,7 +268,7 @@ function runHook(hook, input) {
     child.stderr.on('data', (chunk) => (stderr += chunk));
     const timer = setTimeout(() => {
       timedOut = true;
-      if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F']);
+      if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true });
       else child.kill('SIGKILL');
     }, (hook.timeout ?? 60) * 1000);
     child.on('close', (status) => {
@@ -333,7 +333,7 @@ function answerQuestions({ questions = [], answers = {} }) {
 async function connectHost(configFile, toolName) {
   const [, server, tool] = toolName.match(/^mcp__(.+)__([^_].*)$/) ?? fail(`--permission-prompt-tool ${toolName} names no MCP tool`);
   const config = JSON.parse(readFileSync(configFile, 'utf8')).mcpServers?.[server] ?? fail(`${configFile} has no server ${server}`);
-  const child = spawn(config.command, config.args ?? [], { stdio: ['pipe', 'pipe', 'inherit'], env: { ...process.env, ...config.env } });
+  const child = spawn(config.command, config.args ?? [], { stdio: ['pipe', 'pipe', 'inherit'], env: { ...process.env, ...config.env }, windowsHide: true });
   const waiting = new Map();
   createInterface({ input: child.stdout }).on('line', (line) => {
     const message = JSON.parse(line);

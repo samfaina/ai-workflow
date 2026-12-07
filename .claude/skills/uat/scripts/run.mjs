@@ -137,13 +137,13 @@ function parseArgs(command, args) {
 }
 
 function git(dir, args, env = {}) {
-  const result = spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', env: { ...process.env, ...env } });
+  const result = spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', env: { ...process.env, ...env }, windowsHide: true });
   if (result.status !== 0) throw new Refused(`git ${args.join(' ')} failed in ${dir}: ${result.stderr.trim()}`);
   return result.stdout.trim();
 }
 
 function tryGit(dir, args) {
-  const result = spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8' });
+  const result = spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', windowsHide: true });
   return result.status === 0 ? result.stdout.trim() : null;
 }
 
@@ -405,7 +405,7 @@ function checkFile(workdir, assertion) {
 }
 
 function checkCommand(workdir, assertion) {
-  const result = spawnSync(assertion.run.replaceAll('{{KIT}}', kitRoot), { cwd: workdir, shell: true, encoding: 'utf8' });
+  const result = spawnSync(assertion.run.replaceAll('{{KIT}}', kitRoot), { cwd: workdir, shell: true, encoding: 'utf8', windowsHide: true });
   const output = `${result.stdout}${result.stderr}`.trim().slice(-400);
   if (result.status !== (assertion.exit ?? 0)) return `exit ${result.status}: ${output}`;
   if (assertion.stdout && !new RegExp(assertion.stdout, 'm').test(result.stdout.trim())) return `no match for /${assertion.stdout}/ in: ${output}`;
@@ -1050,7 +1050,7 @@ const REF_NAME = /^(?!.*\.\.)[A-Za-z0-9][\w./-]*$/;
 // The commit of `ref` on origin, fetched into this checkout's repo, or a
 // refusal when origin has no such ref.
 function fetchRef(ref) {
-  const fetched = spawnSync('git', ['-C', kitRoot, 'fetch', '-q', 'origin', ref], { encoding: 'utf8' });
+  const fetched = spawnSync('git', ['-C', kitRoot, 'fetch', '-q', 'origin', ref], { encoding: 'utf8', windowsHide: true });
   if (fetched.status !== 0) throw new Refused(`origin has no ref ${ref}, so no run started: push it there first (${fetched.stderr.trim()})`);
   return git(kitRoot, ['rev-parse', '--verify', 'FETCH_HEAD^{commit}']);
 }
@@ -1218,7 +1218,7 @@ function openIssues(repoDir) {
   const lookUp = () => {
     if (last && now() - last.at < ISSUES_REUSED_FOR_MS) return last.found;
     // A fixed command line, through the shell so a gh.cmd on PATH runs too.
-    const result = spawnSync(GH_ISSUE_LIST, { cwd: repoDir, shell: true, encoding: 'utf8' });
+    const result = spawnSync(GH_ISSUE_LIST, { cwd: repoDir, shell: true, encoding: 'utf8', windowsHide: true });
     let found;
     try {
       if (result.status !== 0) throw new Error((result.stderr || result.stdout || `${GH_ISSUE_LIST} exited ${result.status}`).trim());
@@ -1718,7 +1718,7 @@ function closingNight(target, issues) {
     // A git command's output as it prints it, its leading spaces kept, as
     // the columns of `status --porcelain` need.
     gitRaw: (args) => {
-      const result = spawnSync('git', ['-C', worktree, ...args], { encoding: 'utf8' });
+      const result = spawnSync('git', ['-C', worktree, ...args], { encoding: 'utf8', windowsHide: true });
       if (result.status !== 0) throw new Refused(`git ${args.join(' ')} failed in ${worktree}: ${result.stderr.trim()}`);
       return result.stdout;
     },
@@ -1912,7 +1912,7 @@ async function runQueue(target, options, thresholds, stopAt) {
     const ended = stopped() ?? (await launch({ folder, cases, extra: [], resumed: true }));
     if (ended) return print(ended);
   }
-  const listed = spawnSync(process.execPath, [script, 'status', '--json'], { cwd: worktree, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  const listed = spawnSync(process.execPath, [script, 'status', '--json'], { cwd: worktree, encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
   if (listed.status !== 0) {
     throw new Refused(`status failed in the queue's worktree ${worktree}, so no batch ran: ${(listed.stdout || listed.stderr).trim()}. Fix what it names on main, then run queue again`);
   }

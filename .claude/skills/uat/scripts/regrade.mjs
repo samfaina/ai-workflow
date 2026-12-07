@@ -22,7 +22,7 @@ import { Refused } from './refused.mjs';
 
 // A git command in this checkout, the one whose grader regrades.
 function kitGit(...args) {
-  const result = spawnSync('git', ['-C', kitRoot, ...args], { encoding: 'utf8' });
+  const result = spawnSync('git', ['-C', kitRoot, ...args], { encoding: 'utf8', windowsHide: true });
   if (result.status !== 0) throw new Refused(`git ${args.join(' ')} failed in ${kitRoot}: ${result.stderr.trim()}`);
   return result.stdout.trim();
 }

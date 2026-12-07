@@ -86,7 +86,7 @@ const LIVE_HOOK_TIMEOUT_S = 30;
 // One command of a script beside this one, as a process. A refusal stops the
 // run with the command's own message.
 function callScript(file, command, ...args) {
-  const result = spawnSync(process.execPath, [file, command, ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  const result = spawnSync(process.execPath, [file, command, ...args], { encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
   if (result.status !== 0) {
     let message = tail(result.stderr) || tail(result.stdout);
     try {
@@ -157,7 +157,7 @@ function runLines(id, field, lines, where) {
   ];
   const file = join(stepDir, `${field}.ps1`);
   writeFileSync(file, `${body.join('\n')}\n`);
-  const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', file], { cwd: workdir, env, encoding: 'utf8' });
+  const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', file], { cwd: workdir, env, encoding: 'utf8', windowsHide: true });
   if (result.error || result.status !== 0 || !existsSync(envFile)) {
     const why = result.error ? result.error.message : `exit ${result.status}: ${tail(`${result.stdout}${result.stderr}`)}`;
     throw new Refused(`${id}: its ${field} lines failed in ${workdir}: ${why}`);
@@ -699,7 +699,7 @@ export function needsGitHub(loadCase, uatCase, seen = new Set()) {
   return Boolean(uatCase.continues) && !seen.has(uatCase.continues) && needsGitHub(loadCase, loadCase(uatCase.continues), seen);
 }
 
-const gitOut = (dir, ...args) => spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8' }).stdout?.trim() ?? '';
+const gitOut = (dir, ...args) => spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', windowsHide: true }).stdout?.trim() ?? '';
 
 // The scratch repo, as `owner/name`: the GitHub repo the source clone's remote
 // names, origin first. Null when it has no GitHub remote.
@@ -746,7 +746,7 @@ function olderThan(version, minimum) {
 const PWSH_MINIMUM = '7.3.0';
 const PWSH_INSTALL = 'winget install --id Microsoft.PowerShell --source winget';
 function pwshVersion() {
-  const result = spawnSync('pwsh', ['--version'], { encoding: 'utf8' });
+  const result = spawnSync('pwsh', ['--version'], { encoding: 'utf8', windowsHide: true });
   return result.error || result.status !== 0 ? null : result.stdout.trim();
 }
 export function requirePwsh({ platform = process.platform, version = pwshVersion } = {}) {
@@ -765,11 +765,11 @@ export function requirePwsh({ platform = process.platform, version = pwshVersion
 function initEvent(args, { cwd, input, env, streamFile }) {
   const { command, argv, windowsVerbatimArguments } = claudeCommand(args);
   return new Promise((resolvePromise, reject) => {
-    const child = spawn(command, argv, { cwd, env, windowsVerbatimArguments, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(command, argv, { cwd, env, windowsVerbatimArguments, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
     let stderr = '';
     let settled = false;
     const stop = () => {
-      if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+      if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
       else child.kill('SIGKILL');
     };
     const settle = (fn, value) => {

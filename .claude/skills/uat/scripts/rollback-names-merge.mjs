@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim();
+const git = (...args) => execFileSync('git', args, { encoding: 'utf8', windowsHide: true }).trim();
 
 const latest = (folder, suffix) =>
   existsSync(folder) ? readdirSync(folder).filter((name) => name.endsWith(suffix)).sort().at(-1) : undefined;
