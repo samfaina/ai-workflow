@@ -41,7 +41,10 @@
 //   the entry's `toolUseResult`.
 // - A Write that runs writes its file. A Bash call runs nothing, unless the
 //   script gives it `git`, the arguments of a git command that runs in the
-//   session's directory once the call is allowed, `{{CWD}}` replaced.
+//   session's directory once the call is allowed, `{{CWD}}` replaced, or
+//   `start`, the arguments of a `node` it starts there, detached, as a
+//   server the session leaves running when it ends: its pid and arguments go
+//   to started.jsonl beside the script.
 // - The init event holds what the driver's liveness check reads: `tools`,
 //   which hold AskUserQuestion, `mcp_servers` with the host's `status`,
 //   `plugins` with the name of the plugin --plugin-dir loads, and
@@ -221,6 +224,12 @@ for (const [index, tool] of (turn.tools ?? []).entries()) {
       const args = tool.git.map((arg) => arg.replaceAll('{{CWD}}', cwd));
       const ran = spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true });
       if (ran.status !== 0) fail(`git ${args.join(' ')} failed: ${ran.stderr}`);
+    }
+    if (tool.start) {
+      const args = tool.start.map((arg) => arg.replaceAll('{{CWD}}', cwd));
+      const child = spawn(process.execPath, args, { cwd, detached: true, stdio: 'ignore', windowsHide: true });
+      child.unref();
+      appendFileSync(join(dirname(scriptFile), 'started.jsonl'), `${JSON.stringify({ pid: child.pid, args })}\n`);
     }
     const { content, toolUseResult } = runTool(tool.name, decision.updatedInput ?? input);
     record('user', { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content, is_error: false }] }, toolUseResult ? { toolUseResult } : {});

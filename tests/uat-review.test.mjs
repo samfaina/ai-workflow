@@ -9,15 +9,19 @@ import { test } from 'node:test';
 import { latestFirst, morningReview } from '../.claude/skills/uat/scripts/review.mjs';
 
 // A case of a run as run.mjs gathers it: a clean pass unless `verdict`,
-// `drift`, `resets` or an uncited criterion says otherwise.
-const entry = (run, id, { verdict = 'Pass', drift = 0, resets = 0, cited = true } = {}) => ({
+// `drift`, `resets`, an uncited criterion or a process its step left
+// running says otherwise.
+const entry = (run, id, { verdict = 'Pass', drift = 0, resets = 0, cited = true, leftRunning = [] } = {}) => ({
   run,
   case: id,
   verdict,
   drift,
   resets,
   criteria: [{ criterion: 'it says so', result: 'pass', evidence: 'x', cited }],
+  leftRunning,
 });
+
+const server = { pid: 4242, commandLine: 'node node_modules/tsx/dist/cli.mjs src/server.ts', executable: 'node.exe', stoppedAt: '2026-11-30T22:00:00.000Z' };
 
 const run = (name, createdAt, cases) => ({ run: name, folder: `/target/${name}`, createdAt, by: null, ref: null, cases: cases.map(([id, options]) => entry(name, id, options)) });
 
@@ -35,7 +39,7 @@ test('the review puts the newest run first, a run whose start cannot be read aft
   assert.deepEqual(morningReview(runs).map((each) => each.run), ['c-new', 'a-same', 'b-same', 'b-old', 'a-unread', 'z-unread']);
 });
 
-test('each run holds only its own cases: first each that needs a look, by its first reason, then each clean pass, each in its place in the run', () => {
+test('each run holds only its own cases: first each that needs a look, by its first reason, a process its step left running last of all, then each clean pass, each in its place in the run', () => {
   const review = morningReview([
     run('old', '2026-11-18T10:00:00.000Z', [['old-pass']]),
     run('new', '2026-11-30T21:00:00.000Z', [
@@ -46,19 +50,23 @@ test('each run holds only its own cases: first each that needs a look, by its fi
       ['drifted', { drift: 2, resets: 1 }],
       ['not-proven', { verdict: 'Not proven' }],
       ['failed', { verdict: 'Fail' }],
+      ['left-server', { leftRunning: [server] }],
+      ['failed-left-server', { verdict: 'Fail', cited: false, leftRunning: [server] }],
     ]),
   ]);
 
   assert.deepEqual(review.map(({ run: name, cases, entries }) => ({ run: name, cases, entries: entries.map((each) => [each.run, each.case, each.look]) })), [
     {
       run: 'new',
-      cases: ['clean-1', 'uncited', 'reset', 'clean-2', 'drifted', 'not-proven', 'failed'],
+      cases: ['clean-1', 'uncited', 'reset', 'clean-2', 'drifted', 'not-proven', 'failed', 'left-server', 'failed-left-server'],
       entries: [
         ['new', 'not-proven', ['not-passed']],
         ['new', 'failed', ['not-passed']],
+        ['new', 'failed-left-server', ['not-passed', 'uncited-evidence', 'left-running']],
         ['new', 'drifted', ['drift', 'reset']],
         ['new', 'reset', ['reset']],
         ['new', 'uncited', ['uncited-evidence']],
+        ['new', 'left-server', ['left-running']],
         ['new', 'clean-1', []],
         ['new', 'clean-2', []],
       ],

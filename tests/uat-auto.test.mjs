@@ -8,6 +8,7 @@ import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync 
 import { join } from 'node:path';
 import test from 'node:test';
 
+import { alive as running } from '../.claude/skills/uat/scripts/hold.mjs';
 import { repoRoot } from './fixtures.mjs';
 import { caseFile, fakeClaude, fakeUserEnvironment, FIXED_TIME, fixedTimePlus, git, makeRun, runBounded, runScript, timesIn } from './uat-fixtures.mjs';
 
@@ -873,6 +874,62 @@ test('a grade refused twice because a failed assertion rules out its Pass is rec
   assert.deepEqual(refused.map((attempt) => attempt.grades), [passedNote, passedNote]);
   assert.match(refused[1].refusal, /cannot be Pass: failed assertions: note written/);
   assert.equal(readText(join(stepDir, 'repo', 'cleanup.txt')).trim(), 'ran', 'the fallback step runs its cleanup lines');
+});
+
+// A server a case session starts from its working copy and leaves running,
+// as the aw-implement-hitl one that held port 3917 did (#336).
+const startServer = [write('{{CWD}}/server.mjs', 'setInterval(() => {}, 1e9);\n'), { name: 'Bash', input: { command: 'node server.mjs &' }, start: ['{{CWD}}/server.mjs'] }];
+// A cleanup line that adds to `file` whether the first server the fake
+// started is still running when the line runs: `alive` or `gone`.
+const sawServer = (fake, file) =>
+  `$p = (Get-Content -Path '${fake.startedFile}' -TotalCount 1 | ConvertFrom-Json).pid; Add-Content -Path '${file}' -Value $(if (Get-Process -Id $p -ErrorAction SilentlyContinue) { 'alive' } else { 'gone' })`;
+// Stops, once the test ends, each server the fake started that a failure left.
+const stopServers = (t, fake) =>
+  t.after(() => {
+    for (const { pid } of fake.started()) if (running(pid)) process.kill(pid);
+  });
+
+test('a process the case session left running under its working copy is stopped once the step is recorded, before its cleanup lines, and the step folder records it', (t) => {
+  const run = makeRun(t, [caseFile('a', { order: 1 }), caseFile('b', { order: 2 })]);
+  const fake = fakeClaude(run, { turns: [{ tools: startServer, text: 'The server is up on port 3917.' }, { text: 'Done.' }], judgements: [{ grade: pass() }, { grade: pass() }] });
+  stopServers(t, fake);
+  const saw = join(run.root, 'saw.txt');
+  run.writeCase({ ...run.readCase('a'), cleanup: [sawServer(fake, saw)] });
+
+  const result = auto(run, fake);
+
+  assert.equal(result.status, 0, result.report);
+  const [server] = fake.started();
+  assert.equal(run.state().results.a.verdict, 'Pass');
+  assert.equal(running(server.pid), false, 'the server is stopped');
+  assert.deepEqual(readText(saw).trim().split(/\r?\n/), ['gone'], 'before the cleanup lines ran');
+  const record = JSON.parse(readText(join(run.runDir, 'steps', 'a', 'left-running.json')));
+  assert.deepEqual(record.map((entry) => entry.pid), [server.pid]);
+  assert.match(record[0].commandLine, /server\.mjs/);
+  assert.ok('executable' in record[0]);
+  assert.ok(!Number.isNaN(Date.parse(record[0].stoppedAt)), record[0].stoppedAt);
+  assert.equal(existsSync(join(run.runDir, 'steps', 'b', 'left-running.json')), false, 'a step that left nothing running has no record');
+});
+
+test('a step left without a result has the processes it left stopped when auto resumes the run, before its cleanup lines and its reset, so that the reset deletes its working copy', (t) => {
+  const run = makeRun(t, [caseFile('a', { order: 1 })]);
+  const fake = fakeClaude(run, { turns: [{ tools: startServer, error: 'API Error: 500' }, { text: 'Done.' }], judgements: [{ grade: pass() }] });
+  stopServers(t, fake);
+  const saw = join(run.root, 'saw.txt');
+  run.writeCase({ ...run.readCase('a'), cleanup: [sawServer(fake, saw)] });
+
+  const stopped = auto(run, fake);
+  assert.equal(stopped.status, 1, stopped.report);
+  const [server] = fake.started();
+  assert.equal(running(server.pid), true, 'the server outlives the step cut short');
+
+  const resumed = auto(run, fake);
+
+  assert.equal(resumed.status, 0, resumed.report);
+  assert.equal(running(server.pid), false);
+  assert.deepEqual(readText(saw).trim().split(/\r?\n/), ['gone', 'gone'], "the reset's cleanup lines, then the cleanup lines of the step run again, each after the stop");
+  assert.equal(run.state().results.a.verdict, 'Pass');
+  assert.deepEqual(run.state().resets, { a: 1 });
 });
 
 test("a grade refused twice for a judge number it left out is recorded as Not proven with evidence that names the criterion by the case's text, for the morning review", (t) => {

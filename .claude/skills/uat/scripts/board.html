@@ -616,6 +616,10 @@ const LOOK = {
   drift: (entry) => `Its run added ${plural(entry.drift, 'question')} the case did not hold.`,
   reset: (entry) => `Its step was reset ${entry.resets === 1 ? 'once' : `${entry.resets} times`} and run again.`,
   'uncited-evidence': () => 'A criterion\'s evidence cites nothing a reader can check: no quote of three words or more, no command output, and no file and line.',
+  'left-running': (entry) => [
+    `The case session left ${entry.leftRunning.length === 1 ? 'a process' : plural(entry.leftRunning.length, 'process', 'processes')} running, which the driver stopped:`,
+    el('ul', {}, entry.leftRunning.map((stopped) => el('li', {}, el('code', {}, stopped.commandLine ?? stopped.executable ?? `pid ${stopped.pid}`)))),
+  ],
 };
 
 // A list under `title`, or nothing when it has no item.
