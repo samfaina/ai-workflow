@@ -87,6 +87,7 @@ import { CUT_OFF, cutOffAt, now, STOP_REASONS, stopReason } from './clock.mjs';
 import { CLOSING_FILE, closeStep } from './closing.mjs';
 import { auto, needsGitHub, PAUSE_FILE, QUOTA_STOPS, requirePwsh, thresholdsOf } from './driver.mjs';
 import { caseFileOf, fingerprint, fixtureFile, readCase, skillFolderOf } from './fingerprint.mjs';
+import { git, gitOutput, gitResult, tryGit } from './git.mjs';
 import { assertionResultsOf, judgeCriteria, SKIPPED, validateGrades } from './grades.mjs';
 import { alive, holderOf, takeHold } from './hold.mjs';
 import { readJson, readJsonOrNull, writeJson } from './json-file.mjs';
@@ -134,17 +135,6 @@ function parseArgs(command, args) {
     }
   }
   return options;
-}
-
-function git(dir, args, env = {}) {
-  const result = spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', env: { ...process.env, ...env }, windowsHide: true });
-  if (result.status !== 0) throw new Refused(`git ${args.join(' ')} failed in ${dir}: ${result.stderr.trim()}`);
-  return result.stdout.trim();
-}
-
-function tryGit(dir, args) {
-  const result = spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', windowsHide: true });
-  return result.status === 0 ? result.stdout.trim() : null;
 }
 
 const paths = (runDir) => ({
@@ -1050,7 +1040,7 @@ const REF_NAME = /^(?!.*\.\.)[A-Za-z0-9][\w./-]*$/;
 // The commit of `ref` on origin, fetched into this checkout's repo, or a
 // refusal when origin has no such ref.
 function fetchRef(ref) {
-  const fetched = spawnSync('git', ['-C', kitRoot, 'fetch', '-q', 'origin', ref], { encoding: 'utf8', windowsHide: true });
+  const fetched = gitResult(kitRoot, ['fetch', '-q', 'origin', ref]);
   if (fetched.status !== 0) throw new Refused(`origin has no ref ${ref}, so no run started: push it there first (${fetched.stderr.trim()})`);
   return git(kitRoot, ['rev-parse', '--verify', 'FETCH_HEAD^{commit}']);
 }
@@ -1717,11 +1707,7 @@ function closingNight(target, issues) {
     git: (args, { allowFail = false } = {}) => (allowFail ? (tryGit(worktree, args) ?? '') : git(worktree, args)),
     // A git command's output as it prints it, its leading spaces kept, as
     // the columns of `status --porcelain` need.
-    gitRaw: (args) => {
-      const result = spawnSync('git', ['-C', worktree, ...args], { encoding: 'utf8', windowsHide: true });
-      if (result.status !== 0) throw new Refused(`git ${args.join(' ')} failed in ${worktree}: ${result.stderr.trim()}`);
-      return result.stdout;
-    },
+    gitRaw: (args) => gitOutput(worktree, args),
   };
 }
 

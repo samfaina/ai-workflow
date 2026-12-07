@@ -2,8 +2,8 @@
 // its imports of node:child_process, the calls of what it imports, and the
 // options each call passes. Text inside a string, a template, a regular
 // expression or a comment does not count. Not a test file itself: the guards
-// in uat-bounded-starts.test.mjs (#319) and uat-hidden-windows.test.mjs (#340)
-// use it.
+// in uat-bounded-starts.test.mjs (#319), uat-hidden-windows.test.mjs (#340)
+// and uat-git.test.mjs (#341) use it.
 
 // The names a file imports node:child_process by.
 const CHILD_PROCESS_NAMES = ['node:child_process', 'child_process'];
@@ -124,31 +124,40 @@ export function closing(code, open) {
 }
 
 // In code from codeOf, each call of what it imports from node:child_process,
-// as the index where the call starts and the text of its arguments, and the
-// index of each load of the module through require() or import(), which a
-// guard cannot follow.
+// as the index where the call starts, the name of the module's function it
+// calls, such as spawnSync, and the text of its arguments, and the index of
+// each load of the module through require() or import(), which a guard cannot
+// follow.
 export function childProcessCalls(code) {
   // How a call of the module reads: a name it imports, or a property of a default or namespace import.
   const callees = [];
+  // The function of the module each name a call reads by stands for.
+  const functions = new Map();
+  const functionOf = (callee) => (callee.includes('.') ? callee.split('.').at(-1) : (functions.get(callee) ?? callee));
   const imports = new RegExp(String.raw`\bimport\s+([\w$]+)?\s*,?\s*(?:\{([^}]*)\}|\*\s*as\s+([\w$]+))?\s*from\s*${CHILD_PROCESS}`, 'g');
   for (const [, defaultName, list = '', namespace] of code.matchAll(imports)) {
     for (const module of [defaultName, namespace]) if (module) callees.push(`${literally(module)}\\.[\\w$]+`);
     for (const name of list.split(',')) {
-      const local = name.trim().split(/\s+as\s+/).at(-1);
-      if (local) callees.push(literally(local));
+      const [imported, local = imported] = name.trim().split(/\s+as\s+/);
+      if (!local) continue;
+      callees.push(literally(local));
+      functions.set(local, imported);
     }
   }
   // A name a callee is assigned to whole, not called, reads as a callee too.
   if (callees.length > 0) {
-    const assigned = new RegExp(String.raw`\b(?:const|let|var)\s+([\w$]+)\s*=\s*(?:${callees.join('|')})\s*(?=[;,)\n]|$)`, 'g');
-    for (const [, alias] of [...code.matchAll(assigned)]) callees.push(literally(alias));
+    const assigned = new RegExp(String.raw`\b(?:const|let|var)\s+([\w$]+)\s*=\s*(${callees.join('|')})\s*(?=[;,)\n]|$)`, 'g');
+    for (const [, alias, callee] of [...code.matchAll(assigned)]) {
+      callees.push(literally(alias));
+      functions.set(alias, functionOf(callee));
+    }
   }
   const loads = [...code.matchAll(loadsChildProcess())].map((match) => match.index);
   const calls = [];
   if (callees.length > 0) {
-    for (const call of code.matchAll(new RegExp(String.raw`(?<![.\w$])(?:${callees.join('|')})\s*\(`, 'g'))) {
+    for (const call of code.matchAll(new RegExp(String.raw`(?<![.\w$])(${callees.join('|')})\s*\(`, 'g'))) {
       const open = call.index + call[0].length;
-      calls.push({ index: call.index, args: code.slice(open, closing(code, open) - 1) });
+      calls.push({ index: call.index, name: functionOf(call[1]), args: code.slice(open, closing(code, open) - 1) });
     }
   }
   return { calls, loads };

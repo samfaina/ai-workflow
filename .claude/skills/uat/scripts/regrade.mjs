@@ -9,23 +9,19 @@
 // is cleaned, and only on a step the driver ran: one conducted with a person
 // leaves no ended.txt.
 
-import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 import { now } from './clock.mjs';
 import { DEFAULT_JUDGE_MODEL, ENDED_FILE, gradeStep, kitRoot, requirePlan, stepLogs, turnsLogged } from './driver.mjs';
 import { fingerprint, readCase } from './fingerprint.mjs';
+import { git } from './git.mjs';
 import { assertionResultsOf, SKIPPED, validateGrades } from './grades.mjs';
 import { readJson, readJsonOrNull, writeJson } from './json-file.mjs';
 import { Refused } from './refused.mjs';
 
 // A git command in this checkout, the one whose grader regrades.
-function kitGit(...args) {
-  const result = spawnSync('git', ['-C', kitRoot, ...args], { encoding: 'utf8', windowsHide: true });
-  if (result.status !== 0) throw new Refused(`git ${args.join(' ')} failed in ${kitRoot}: ${result.stderr.trim()}`);
-  return result.stdout.trim();
-}
+const kitGit = (...args) => git(kitRoot, args);
 
 // The step folder of case `id`, refused when it holds nothing to grade.
 function finishedStep(runDir, state, id) {

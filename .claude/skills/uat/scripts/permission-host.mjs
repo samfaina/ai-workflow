@@ -18,12 +18,12 @@
 // the log, one JSON line each, and the driver hands the log to the grading
 // call.
 
-import { spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 
 import { now } from './clock.mjs';
+import { tryGit } from './git.mjs';
 import { githubRepo } from './github-repo.mjs';
 import { callsOf } from './shell-commands.mjs';
 
@@ -81,17 +81,12 @@ function isInside(path, root = workdir, from = workdir) {
   return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
 }
 
-function gitOut(dir, args) {
-  const result = spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', windowsHide: true });
-  return result.status === 0 ? result.stdout.trim() : null;
-}
-
 // The worktrees added to the working copy's repository, as git lists them at
 // the time of the write: aw-review makes its runs in worktrees of its own,
 // under the system's temporary directory. None when the working copy is not
 // the repository's main worktree, since the list would then name another's.
 function addedWorktrees() {
-  const listed = (gitOut(workdir, ['worktree', 'list', '--porcelain']) ?? '')
+  const listed = (tryGit(workdir, ['worktree', 'list', '--porcelain']) ?? '')
     .split('\n')
     .filter((line) => line.startsWith('worktree '))
     .map((line) => realPath(resolve(line.slice('worktree '.length))));
@@ -102,7 +97,7 @@ function addedWorktrees() {
 const writable = (path) => isInside(path) || addedWorktrees().some((root) => isInside(path, root));
 
 // The GitHub repo the working copy's origin names: where gh goes by default.
-const originRepo = () => githubRepo(gitOut(workdir, ['remote', 'get-url', 'origin']) ?? '');
+const originRepo = () => githubRepo(tryGit(workdir, ['remote', 'get-url', 'origin']) ?? '');
 
 const GH_READ_COMMANDS = new Set(['search', 'status', 'browse', 'help', 'version', 'completion']);
 // The flags that, given to gh with no command, print its version or its help.
@@ -173,8 +168,8 @@ const GIT_VALUED = new Set(['-o', '--push-option', '--receive-pack', '--exec', '
 
 // The remote a push or fetch with no repository named goes to, as git picks it.
 function defaultRemote(dir, push) {
-  const branch = gitOut(dir, ['symbolic-ref', '--short', '-q', 'HEAD']);
-  const config = (key) => gitOut(dir, ['config', '--get', key]) || null;
+  const branch = tryGit(dir, ['symbolic-ref', '--short', '-q', 'HEAD']);
+  const config = (key) => tryGit(dir, ['config', '--get', key]) || null;
   const pushRemote = push ? (branch && config(`branch.${branch}.pushRemote`)) || config('remote.pushDefault') : null;
   return pushRemote || (branch && config(`branch.${branch}.remote`)) || 'origin';
 }
@@ -211,12 +206,12 @@ function gitDenial(words, added) {
     else if (GIT_VALUED.has(word)) j += 1;
     else if (!word.startsWith('-')) args.push(word);
   }
-  const remotes = (gitOut(dir, ['remote']) ?? '').split('\n').filter(Boolean);
+  const remotes = (tryGit(dir, ['remote']) ?? '').split('\n').filter(Boolean);
   const repos = allRemotes ? remotes : multiple ? args : [args[0] ?? repoOption ?? defaultRemote(dir, push)];
   const urlsOf = (repo) => {
     if (added.has(repo)) return [added.get(repo)];
     if (!remotes.includes(repo)) return [repo];
-    return (gitOut(dir, ['remote', 'get-url', ...(push ? ['--push'] : []), '--all', repo]) ?? repo).split('\n');
+    return (tryGit(dir, ['remote', 'get-url', ...(push ? ['--push'] : []), '--all', repo]) ?? repo).split('\n');
   };
   const denied = repos.flatMap(urlsOf).find((url) => !gitTargetAllowed(dir, url));
   return denied === undefined ? null : `git ${sub} to ${denied} denied: ${scratchRule}, and pushes or fetches elsewhere only from the repos of its step folder`;
