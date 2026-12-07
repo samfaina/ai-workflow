@@ -132,6 +132,8 @@
   .feed .when { grid-column: 2; color: var(--muted); font-size: .72rem; }
   /* The answer to the last action, fixed on screen until dismissed. */
   #latest:not([hidden]) { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: .5rem; align-items: start; position: fixed; right: 1rem; bottom: 1rem; width: min(32rem, calc(100vw - 2rem)); z-index: 10; padding: .6rem .75rem; border-radius: .6rem; background: var(--card); border: 1px solid var(--line); border-left: 4px solid var(--good); box-shadow: 0 8px 28px rgb(0 0 0 / .45); font-size: .85rem; color: var(--fg); overflow-wrap: anywhere; }
+  /* A long answer scrolls inside the box, which never grows past the screen's top, so Dismiss stays in reach. */
+  #latest .text { max-height: min(18rem, calc(100vh - 4rem)); overflow-y: auto; overscroll-behavior: contain; }
   #latest.refused { border-left-color: var(--bad); }
   #latest .dot { margin-top: .45rem; color: var(--good); }
   #latest.refused .dot { color: var(--bad); }
@@ -428,7 +430,7 @@ function paintLatest() {
     paintLatest();
   });
   latest.className = answer.error ? 'refused' : '';
-  latest.replaceChildren(el('span', { class: 'dot' }), el('span', {}, answer.text), dismiss);
+  latest.replaceChildren(el('span', { class: 'dot' }), el('span', { class: 'text' }, answer.text), dismiss);
 }
 
 // Each log as the page has read it: a run's by its run folder name, which
