@@ -73,21 +73,12 @@ const ASYNC_CALLS = new Set(['spawn', 'execFile', 'exec', 'fork']);
 // is `source` that runs `git -C`, as `<file>:<line>: <the line it is on>`.
 function ownGitCalls(file, source) {
   const code = codeOf(source);
-  // The names the module imports node:child_process's functions by, and the name each stands for.
-  const imported = new Map();
-  for (const [, list] of code.matchAll(/\bimport\s*\{([^}]*)\}\s*from\s*['"](?:node:)?child_process['"]/g)) {
-    for (const name of list.split(',')) {
-      const [original, local = original] = name.trim().split(/\s+as\s+/);
-      if (original) imported.set(local, original);
-    }
-  }
   const { calls } = childProcessCalls(code);
   return calls
-    .filter(({ index, args }) => {
-      const callee = code.slice(index).match(/^[\w$.\s]*?([\w$]+)\s*\(/)[1];
+    .filter(({ index, name, args }) => {
       const open = code.indexOf('(', index) + 1;
       const runsGitIn = /^\s*(['"`])git\1\s*,\s*\[\s*(['"`])-C\2/.test(source.slice(open, open + args.length));
-      return runsGitIn && !ASYNC_CALLS.has(imported.get(callee) ?? callee);
+      return runsGitIn && !ASYNC_CALLS.has(name);
     })
     .map(({ index }) => located(file, source, code, index));
 }
@@ -116,10 +107,15 @@ test('the guard finds a synchronous git -C call, through an alias or a namespace
     "// spawnSync('git', ['-C', dir])",
     "export const f = \"spawnSync('git', ['-C', dir])\";",
     "export const g = (dir) => spawnSync('gh', ['-C', dir], { windowsHide: true });",
+    'const later = spawn;',
+    "export const h = (dir) => later('git', ['-C', dir, 'fetch'], { windowsHide: true, timeout: 1000 });",
+    'const now = spawnSync;',
+    "export const i = (dir) => now('git', ['-C', dir, 'status']);",
   ].join('\n');
   assert.deepEqual(ownGitCalls('f.mjs', source), [
     "f.mjs:3: export const a = (dir) => spawnSync('git', ['-C', dir, 'status'], { encoding: 'utf8', windowsHide: true });",
     'f.mjs:4: export const b = (dir) => runSync("git", ["-C", dir, "status"]);',
     "f.mjs:5: export const c = (dir) => cp.spawnSync('git', [",
+    "f.mjs:15: export const i = (dir) => now('git', ['-C', dir, 'status']);",
   ]);
 });
