@@ -315,7 +315,7 @@ function realButton(label, action, describe) {
 }
 
 // The ref typed for each batch, by its --cases list, and the issue typed to
-// link a batch to, by `link:` and its --cases list, kept across a refresh.
+// link a batch to, by `link:` and the batch's first case, kept across a refresh.
 const refs = new Map();
 
 // A batch's field for the ref to run it at, and the button that starts it there.
@@ -795,7 +795,7 @@ const CLOSE_STEPS = [
 
 // Each step as the board last answered it, by its name and, for clean, by
 // its run: what it would run, or that it is done, or why it was refused. The
-// issues the person links instead of opening, by --cases list.
+// issues the person links instead of opening, by the batch's first case.
 let closing = { plans: new Map(), links: {} };
 
 // The body of a step's call: the step, the issues to link for the issue
@@ -830,7 +830,7 @@ async function readClosing() {
 
 // What a step that is done says it did.
 function doneText(step, plan) {
-  if (step === 'issue') return `Done: ${plan.issues.map((each) => `--cases ${each.cases.join(',')} is reported in ${issues([each.issue])}`).join('; ')}.`;
+  if (step === 'issue') return `Done: ${plan.issues.map((each) => `the batch from ${each.cases[0]} is reported in ${issues([each.issue])}`).join('; ')}.`;
   if (step === 'commit' || step === 'push') return `Done: ${plan.commit.slice(0, 12)}.`;
   if (step === 'pr') return `Done: ${plan.pr}.`;
   if (step === 'clean') return 'Done: its working copies, restore points and session logs are deleted.';
@@ -851,28 +851,30 @@ function stepCard(step, plan, run) {
   const ran = (answer) => `Ran ${plural(answer.results.length, 'command')}: ${answer.results.map((each) => each.output || each.line).join('; ')}`;
   return el('div', { class: 'card' },
     plan.warning ? el('p', { class: 'warn' }, `First: ${plan.warning}.`) : null,
-    (plan.links ?? []).length === 0 ? null : el('ul', {}, plan.links.map((link) => el('li', {}, 'Links ', el('code', {}, `--cases ${link.cases.join(',')}`), ` to the open issue ${issues([link.issue])}, and runs no command for it.`))),
+    (plan.links ?? []).length === 0 ? null : el('ul', {}, plan.links.map((link) => el('li', {}, `Links the batch from ${link.cases[0]} to the open issue ${issues([link.issue])}, commenting there each run it does not report yet.`))),
     plan.files ? titledList('It commits', plan.files.map((file) => el('li', {}, el('code', {}, file)))) : null,
     plan.commands.map((command) => el('div', {},
       el('p', { class: 'muted' }, `In ${command.cwd}:`),
       el('pre', { class: 'log' }, command.line),
       command.input === undefined ? null : el('details', { open: '', 'data-keep': 'input' }, el('summary', { class: 'small' }, 'Its input, on stdin'), el('pre', { class: 'log' }, command.input)),
     )),
-    el('div', { class: 'actions' }, actionButton(plan.commands.length === 0 ? 'Link them' : `Run ${plural(plan.commands.length, 'command')}`, runIt, ran)),
+    el('div', { class: 'actions' }, actionButton(`Run ${plural(plan.commands.length, 'command')}`, runIt, ran)),
     step === 'issue' ? linkForm(plan) : null,
   );
 }
 
-// For each batch the issue step would open an issue for, a field to link an
-// open issue instead.
+// For each batch of the night the issue step would open an issue for, by its
+// first case, a field to link an open issue instead; with no plan, as when
+// the step refused runs of one batch that recorded different issues, for
+// each batch of the night's review.
 function linkForm(plan) {
-  const linked = new Set([...plan.links, ...plan.issues].map((each) => each.cases.join(',')));
-  const night = new Set(plan.runs);
-  const batches = [...new Set((review.value?.runs ?? []).filter((run) => night.has(run.run)).map((run) => run.cases.join(',')))].filter((key) => !linked.has(key));
+  const linked = new Set(plan ? [...plan.links, ...plan.issues].map((each) => each.cases[0]) : []);
+  const night = plan ? new Set(plan.runs) : null;
+  const batches = [...new Set((review.value?.runs ?? []).filter((run) => !night || night.has(run.run)).map((run) => run.cases[0]))].filter((key) => !linked.has(key));
   return batches.map((key) => {
     // Kept across a refresh as a ref field is.
     const field = `link:${key}`;
-    const input = el('input', { type: 'text', size: '6', value: refs.get(field) ?? '', 'aria-label': `The open issue to link --cases ${key} to`, 'data-ref-of': field });
+    const input = el('input', { type: 'text', size: '6', value: refs.get(field) ?? '', 'aria-label': `The open issue to link the batch from ${key} to`, 'data-ref-of': field });
     input.addEventListener('input', () => refs.set(field, input.value));
     const link = el('button', { type: 'button' }, 'Link it instead');
     link.addEventListener('click', () => {
@@ -881,14 +883,14 @@ function linkForm(plan) {
       closing.links = { ...closing.links, [key]: number };
       readClosing();
     });
-    return el('div', { class: 'actions' }, el('label', {}, 'Or link ', el('code', {}, `--cases ${key}`), ' to the open issue #', input), link);
+    return el('div', { class: 'actions' }, el('label', {}, 'Or link the batch from ', el('code', {}, key), ' to the open issue #', input), link);
   });
 }
 
 // One step as the page last read it: done, its card, refused, or not reached.
 function stepItem(step, read, run) {
   if (!read) return el('p', { class: 'muted' }, 'Once the step before it is done.');
-  if (read.error) return el('p', { class: 'error' }, `Refused: ${read.error}`);
+  if (read.error) return el('div', {}, el('p', { class: 'error' }, `Refused: ${read.error}`), step === 'issue' ? linkForm(null) : null);
   return read.value.status === 'done' ? el('p', { class: 'ok' }, doneText(step, read.value)) : stepCard(step, read.value, run);
 }
 

@@ -2,16 +2,19 @@
 // unreviewed runs to the pull request that reviews them, in this order.
 //
 //   issue   opens each batch's "UAT batch N" issue with gh, or links the open
-//           one: the one gh last listed whose body names the batch's --cases
-//           list, or the one the person names
+//           one, commenting there each run it does not report yet: the
+//           oldest gh last listed whose body names a --cases list that starts
+//           with the batch's first case, or the one the person names. A batch
+//           is known by its first case, so a retry that ran fewer or more of
+//           its cases is the same batch
 //   report  runs `report --issue <n>` for each run, in the order the runs
 //           started, so the ledger entries name the issue that reports them
 //   commit  commits the ledger and the drift in the queue's worktree, as one
 //           commit for the night on the queue's branch, on top of origin/main
 //   push    pushes that branch to origin
 //   pr      opens the one pull request from that branch to main, whose body
-//           closes each batch issue whose runs passed every case, and links
-//           each other one
+//           closes each batch issue whose latest run passed every case it
+//           ran, and links each other one
 //   clean   runs `clean` for one run whose pull request is open, merged or
 //           not, naming first any case that did not pass, whose working copy
 //           and session log it deletes
@@ -111,16 +114,21 @@ function urlIn(stdout, kind) {
   return url.trim();
 }
 
-// The night's runs by batch, their --cases list, in the order their runs started.
+// The night's runs by batch, known by its first case, the one the batch's
+// other cases start from, in the order their runs started: a retry that ran
+// fewer or more of its cases is the same batch.
 function batchesOf(night) {
   const batches = new Map();
   for (const run of night.runs) {
-    const key = run.cases.join(',');
-    if (!batches.has(key)) batches.set(key, { key, cases: run.cases, runs: [] });
-    batches.get(key).runs.push(run);
+    const first = run.cases[0];
+    if (!batches.has(first)) batches.set(first, { first, runs: [] });
+    batches.get(first).runs.push(run);
   }
   return [...batches.values()];
 }
+
+// The batch's run that started last.
+const latestOf = (batch) => batch.runs.at(-1);
 
 // Whether every case of the run passed.
 const passedAll = (run) => run.cases.every((id) => run.verdicts[id] === PASS);
@@ -130,62 +138,101 @@ const notPassed = (run) => run.cases.filter((id) => run.verdicts[id] !== PASS).m
 const offMain = (run) => (run.ref && run.ref !== 'main' ? `, at \`${run.ref}\`` : '');
 
 // The title of a batch's new issue, which status finds as a "UAT batch" issue.
-const issueTitle = (batch) => `UAT batch from ${batch.cases[0]}, ${plural(batch.cases.length, 'case')}`;
+const issueTitle = (batch) => `UAT batch from ${batch.first}`;
 
-// The body of a batch's issue: its runs, its --cases list on a line of its
-// own, as status finds a batch's issue by, and each run's summary, whose
-// paths run.mjs has taken out. It leaves the machine.
+// A run's section of a batch issue: its name, its --cases list in a `text`
+// block, as status finds a batch's issue by, and its summary, whose paths
+// run.mjs has taken out. A run reported on an open issue is commented there
+// as this section.
+const runSection = (run) => [`## \`${run.run}\``, '', '```text', `--cases ${run.cases.join(',')}`, '```', '', run.summary.trim(), ''].join('\n');
+
+// The body of a batch's new issue: its runs, and a section for each. It
+// leaves the machine.
 function issueBody(batch) {
   return [
-    `The UAT batch below ran in ${plural(batch.runs.length, 'run')}, ${batch.runs.map((run) => `\`${run.run}\`${offMain(run)}`).join(', ')}. This issue reports ${batch.runs.length === 1 ? 'it' : 'them'}, and the pull request of the review links or closes it.`,
+    `The UAT batch from \`${batch.first}\` ran in ${plural(batch.runs.length, 'run')}, ${batch.runs.map((run) => `\`${run.run}\`${offMain(run)}`).join(', ')}. This issue reports ${batch.runs.length === 1 ? 'it' : 'them'}, and the pull request of the review links or closes it.`,
     '',
-    '```text',
-    `--cases ${batch.key}`,
-    '```',
-    '',
-    ...batch.runs.flatMap((run) => [`## \`${run.run}\``, '', run.summary.trim(), '']),
+    ...batch.runs.map(runSection),
   ].join('\n');
 }
 
-// The issue step: for each batch, the issue recorded for it, or one to link,
-// the one `links` names for its --cases list, or else the open one gh last
-// listed for it, or else the gh command that opens it. When gh has listed no
-// issue since the board started, it warns that an open one may exist.
-function planIssue(night, body) {
+// Issue numbers as an issue's text names them: #9, #12.
+const issueList = (numbers) => numbers.map((number) => `#${number}`).join(', ');
+
+// The issues `body.links` names, by the first case of the batch each links. A
+// key that is a whole --cases list, as a page opened before a batch was known
+// by its first case sends, is read by its first case.
+function linksOf(body) {
   const links = body.links ?? {};
   if (typeof links !== 'object' || links === null || Array.isArray(links) || !Object.values(links).every((n) => Number.isInteger(n) && n > 0)) {
-    throw refused(400, '"links" maps a batch\'s --cases list to the number of the open issue to link it to');
+    throw refused(400, '"links" maps a batch\'s first case to the number of the open issue to link it to');
   }
+  return Object.fromEntries(Object.entries(links).map(([key, issue]) => [key.split(',')[0], issue]));
+}
+
+// The issue step: for each batch, the issue all its runs recorded, done, or
+// one to link, the one `links` names for its first case, or the one some of
+// its runs recorded, or else the oldest open one gh last listed for it, with
+// a comment there for each run it does not report yet; or else the gh
+// command that opens it. Runs of one batch that recorded different issues are refused until
+// `links` chooses one. It warns of each other open issue that tracks a batch,
+// a duplicate, and when gh has listed no issue since the board started, that
+// an open one may exist. It never edits an issue's body.
+function planIssue(night, body) {
+  const links = linksOf(body);
   const commands = [];
   const linked = [];
   const done = [];
+  const warnings = [];
+  let opens = 0;
   for (const batch of batchesOf(night)) {
-    const entry = { cases: batch.cases, runs: batch.runs.map((run) => run.run) };
-    const recorded = recordedIn(batch.runs, 'issue');
-    if (batch.runs.every((run) => run.closing?.issue !== undefined)) {
-      done.push({ ...entry, issue: recorded });
+    const entry = { cases: latestOf(batch).cases, runs: batch.runs.map((run) => run.run) };
+    const recorded = [...new Set(batch.runs.map((run) => run.closing?.issue).filter((issue) => issue !== undefined))];
+    if (recorded.length === 1 && batch.runs.every((run) => run.closing?.issue === recorded[0])) {
+      done.push({ ...entry, issue: recorded[0] });
       continue;
     }
-    const record = (issue) => batch.runs.forEach((run) => recordClosing(run, { issue }));
-    const issue = links[batch.key] ?? recorded ?? night.tracking(batch.cases)?.[0];
+    if (recorded.length > 1 && links[batch.first] === undefined) {
+      const which = batch.runs.filter((run) => run.closing?.issue !== undefined).map((run) => `${run.run} in #${run.closing.issue}`).join(', ');
+      throw new Refused(`the runs of the batch from ${batch.first} recorded different issues, ${which}: choose the one that reports the batch, and link it through "links", by the batch's first case`);
+    }
+    const tracking = night.tracking([batch.first]) ?? [];
+    const issue = links[batch.first] ?? recorded[0] ?? tracking[0];
+    const duplicates = tracking.filter((number) => number !== issue);
+    if (issue !== undefined && duplicates.length > 0) {
+      const one = duplicates.length === 1;
+      warnings.push(`${issueList(duplicates)} also ${one ? 'tracks' : 'track'} the batch from ${batch.first}: close ${one ? 'it as a duplicate' : 'them as duplicates'} of #${issue}`);
+    }
     if (issue !== undefined) {
-      linked.push({ ...entry, issue, record: () => record(issue) });
+      linked.push({ ...entry, issue });
+      for (const run of batch.runs.filter((each) => each.closing?.issue !== issue)) {
+        commands.push(command(night.worktree, ['gh', 'issue', 'comment', String(issue), '--body-file', '-'], {
+          input: runSection(run),
+          shell: true,
+          after: () => recordClosing(run, { issue }),
+        }));
+      }
       continue;
     }
+    opens += 1;
     commands.push(command(night.worktree, ['gh', 'issue', 'create', '--title', issueTitle(batch), '--body-file', '-'], {
       input: issueBody(batch),
       shell: true,
-      after: (stdout) => record(Number(urlIn(stdout, 'issues').match(/(\d+)$/)[1])),
+      after: (stdout) => {
+        const opened = Number(urlIn(stdout, 'issues').match(/(\d+)$/)[1]);
+        batch.runs.forEach((run) => recordClosing(run, { issue: opened }));
+      },
     }));
   }
-  const unlisted = commands.length > 0 && night.tracking([]) === null;
+  if (opens > 0 && night.tracking([]) === null) {
+    warnings.unshift('gh has listed no open issue since the board started, so an open "UAT batch" issue may already track a batch: look for one first, and link it instead');
+  }
   return {
-    status: commands.length === 0 && linked.length === 0 ? 'done' : 'confirm',
+    status: commands.length === 0 ? 'done' : 'confirm',
     commands,
-    links: linked.map(({ record, ...each }) => each),
+    links: linked,
     issues: done,
-    warning: unlisted ? 'gh has listed no open issue since the board started, so an open "UAT batch" issue may already track a batch: look for one first, and link it instead' : null,
-    apply: () => linked.forEach((each) => each.record()),
+    warning: warnings.length === 0 ? null : warnings.join('; '),
   };
 }
 
@@ -269,7 +316,8 @@ function planPush(night) {
 }
 
 // The body of the night's pull request: each run, and each batch issue it
-// closes, when every case of the batch's runs passed, or links.
+// closes, when the batch's latest run passed every case it ran, or links. A
+// case of an earlier run that the latest left out left it by passing.
 function prBody(night) {
   const runLine = (run) => {
     const failed = notPassed(run);
@@ -281,7 +329,7 @@ function prBody(night) {
     '',
     ...night.runs.map(runLine),
     '',
-    ...batchesOf(night).map((batch) => `${batch.runs.every(passedAll) ? 'Closes' : 'Refs'} #${recordedIn(batch.runs, 'issue')}`),
+    ...batchesOf(night).map((batch) => `${passedAll(latestOf(batch)) ? 'Closes' : 'Refs'} #${recordedIn(batch.runs, 'issue')}`),
     '',
   ].join('\n');
 }
@@ -354,7 +402,7 @@ function runCommand(cmd) {
 }
 
 // What a step answers: its commands as they are shown, and what to confirm.
-const answerOf = (step, body, { apply, commands, basis, ...plan }) => ({
+const answerOf = (step, body, { commands, basis, ...plan }) => ({
   step,
   ...plan,
   commands: commands.map(({ cwd, argv, line, input }) => ({ cwd, argv, line, ...(input === undefined ? {} : { input }) })),
@@ -399,7 +447,6 @@ export async function closeStep(context, body) {
       cmd.after?.(stdout);
       results.push({ line: cmd.line, output: stdout.trim() });
     }
-    plan.apply?.();
     return { step, status: 'ran', results };
   } finally {
     running = null;

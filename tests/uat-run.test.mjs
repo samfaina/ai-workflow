@@ -1394,26 +1394,28 @@ function issuesFile(run, issues) {
 const trackingOf = (markdown) =>
   Object.fromEntries([...markdown.matchAll(/^### \d+\. From `([^`]+)`[^\n]*\n\n- Tracking issue: ([^\n]*)/gm)].map(([, first, line]) => [first, line]));
 
-test('status names the open UAT batch issue whose body holds the batch\'s --cases list, and says when a batch has none', (t) => {
+test('status names the oldest open UAT batch issue whose body names a --cases list that starts with the batch\'s first case, whatever its length, and says when a batch has none', (t) => {
   const { run, route } = passedRoute(t);
   commitKit(run, '2026-02-01T10:00:00Z');
   run.writeCase({ ...route.session, title: 'renamed' });
   run.writeCase({ ...route.apart, title: 'renamed' });
   const block = (list) => `## What to do\r\n\r\n\`\`\`text\r\n${list}\r\n\`\`\`\r\n`;
+  // The batch from root runs root,point,session.
   const file = issuesFile(run, [
-    { number: 7, title: 'UAT batch 7: the route', state: 'OPEN', body: block('root,point,session') },
-    { number: 6, title: 'UAT batch 6: in backticks', state: 'OPEN', body: 'Run:\n\n`root,point,session`\n' },
-    { number: 8, title: 'UAT batch 8: also the route', body: 'Run it with `auto --cases root,point,session`.' },
+    { number: 5, title: 'UAT batch 5: from another case', state: 'OPEN', body: block('point,session') },
+    { number: 7, title: 'UAT batch 7: a shorter list', state: 'OPEN', body: block('root,point') },
+    { number: 6, title: 'UAT batch 6: a longer list, in backticks', state: 'OPEN', body: 'Run:\n\n`root,point,session,other`\n' },
+    { number: 8, title: 'UAT batch 8: the first case alone', body: 'Run it with `auto --cases root`.' },
     { number: 9, title: 'UAT batch 9: closed', state: 'CLOSED', body: block('apart') },
     { number: 10, title: 'Not a batch', state: 'OPEN', body: block('apart') },
-    { number: 11, title: 'UAT batch 11: a longer list', state: 'OPEN', body: `${block('apart,other')}\`apart\` writes to GitHub.` },
+    { number: 11, title: 'UAT batch 11: a case in a sentence', state: 'OPEN', body: `${block('other,apart')}\`apart\` writes to GitHub.\n\nThen apart, other.\n` },
   ]);
 
   const tracking = trackingOf(run.status('--issues', file).stdout);
 
   assert.deepEqual(tracking, {
-    root: '#7, #6, #8',
-    apart: 'none. No open "UAT batch" issue names this `--cases` list.',
+    root: '#6',
+    apart: 'none. No open "UAT batch" issue names a `--cases` list that starts with `apart`.',
   });
 });
 
@@ -1542,7 +1544,10 @@ test('status --json prints the state status renders: the same batches, gate, tok
   datePasses(run, { root: '2026-03-01T10:00:00.000Z', point: '2026-03-01T10:00:00.000Z', session: '2026-03-01T10:00:00.000Z', github: '2026-11-18T10:00:00.000Z', apart: '2026-03-02T10:00:00.000Z' });
   tagRelease(run, 'v1.0.0', '2026-02-01T10:00:00Z');
   run.writeCase({ ...run.readCase('point'), title: 'renamed' });
-  const file = issuesFile(run, [{ number: 7, title: 'UAT batch 7', state: 'OPEN', body: '`root,point`\n' }]);
+  const file = issuesFile(run, [
+    { number: 9, title: 'UAT batch 9', state: 'OPEN', body: '--cases root,point,github\n' },
+    { number: 7, title: 'UAT batch 7', state: 'OPEN', body: '`root,point`\n' },
+  ]);
 
   const json = run.status('--issues', file, '--json');
   const markdown = run.status('--issues', file).stdout;
@@ -1575,7 +1580,8 @@ test('status --json prints the state status renders: the same batches, gate, tok
         runsToo: ['root', 'point'],
         paste: '--cases root,point,session',
         line: '/uat <clone> --cases root,point,session',
-        tracking: [],
+        // It starts from root too, so the batch from root's issue tracks it.
+        tracking: [7],
       },
     ],
     passed: [{ case: 'root', date: '2026-03-01T10:00:00.000Z', issue: 126 }, { case: 'apart', date: '2026-03-02T10:00:00.000Z', issue: 126 }],
