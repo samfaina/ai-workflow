@@ -54,7 +54,7 @@ test('gitResult gives the whole result, in UTF-8, and adds the environment varia
   const ident = gitResult(dir, ['var', 'GIT_AUTHOR_IDENT'], { GIT_AUTHOR_NAME: 'Ünï Côdé', GIT_AUTHOR_EMAIL: 'u@example.invalid' });
   assert.equal(ident.status, 0);
   assert.match(ident.stdout, /^Ünï Côdé <u@example\.invalid> \d+ [+-]\d{4}\n$/);
-  assert.ok(gitResult(dir, ['var', 'GIT_AUTHOR_IDENT']).stdout.length > 0, 'without env, git still runs in the process\'s own environment');
+  assert.equal(gitResult(dir, ['rev-parse', '--abbrev-ref', 'HEAD']).stdout, 'main\n', 'without env, the output as git prints it');
 });
 
 test('git passes the environment variables it is given on to gitResult', (t) => {
