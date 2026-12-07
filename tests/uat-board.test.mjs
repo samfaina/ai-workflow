@@ -242,10 +242,11 @@ test('a run folder the board cannot read, or a result caught mid-write, leaves t
   ]);
 });
 
-test('each batch names its open "UAT batch N" issue, as gh lists them at most once a minute, whether it needs UAT_GH_TOKEN, and its /uat line', async (t) => {
+test('each batch names its oldest open "UAT batch N" issue, as gh lists them at most once a minute, whether it needs UAT_GH_TOKEN, and its /uat line', async (t) => {
   const run = makeRun(t, [caseFile('a', { order: 1 }), caseFile('b', { order: 2 }), caseFile('c', { order: 3, shell: ['gh issue list --repo owner/scratch'] })]);
   commitKit(run);
   const gh = fakeGh(run.root, [
+    { number: 9, title: 'UAT batch 9, a duplicate', body: 'Runs:\n\n--cases b,c\n' },
     { number: 7, title: 'UAT batch 7', body: 'Runs:\n\n`b`\n' },
     { number: 8, title: 'Something else', body: '`a`\n' },
   ]);
@@ -1206,7 +1207,7 @@ async function closingNight(t) {
 // The parts of a step's commands that say what runs: where, what, and its input.
 const ran = (commands) => commands.map(({ cwd, argv, input }) => ({ cwd: realpathSync.native(cwd), argv, ...(input === undefined ? {} : { input }) }));
 
-test('the issue step returns its exact gh command and runs nothing, refuses a confirmation of another command, and once confirmed opens each batch\'s issue or links the open one', showingChildLogs(async (t) => {
+test('the issue step returns its exact gh commands and runs nothing, refuses a confirmation of other commands, and once confirmed opens each batch\'s issue or comments each run on the open one', showingChildLogs(async (t) => {
   const night = await closingNight(t);
   const { kit, url, worktree, runA, runB } = night;
   // Conducted from the kit checkout, so its ledger change is there, not in the worktree.
@@ -1217,13 +1218,19 @@ test('the issue step returns its exact gh command and runs nothing, refuses a co
 
   assert.equal(plan.status, 200, JSON.stringify(plan.body));
   assert.equal(plan.body.status, 'confirm');
-  const [command] = plan.body.commands;
-  assert.deepEqual(plan.body.commands.map((each) => [each.cwd, each.argv]), [[command.cwd, ['gh', 'issue', 'create', '--title', 'UAT batch from a, 1 case', '--body-file', '-']]]);
+  const [command, comment] = plan.body.commands;
+  assert.deepEqual(plan.body.commands.map((each) => [each.cwd, each.argv]), [
+    [command.cwd, ['gh', 'issue', 'create', '--title', 'UAT batch from a', '--body-file', '-']],
+    [command.cwd, ['gh', 'issue', 'comment', '7', '--body-file', '-']],
+  ]);
   assert.ok(sameFolder(command.cwd, worktree), 'in the queue\'s worktree');
-  assert.equal(command.line, 'gh issue create --title "UAT batch from a, 1 case" --body-file -');
-  assert.match(command.input, /^--cases a$/m, 'the body names the batch\'s --cases list on a line of its own');
+  assert.equal(command.line, 'gh issue create --title "UAT batch from a" --body-file -');
+  assert.match(command.input, /^--cases a$/m, 'the body names the run\'s --cases list on a line of its own');
   assert.doesNotMatch(command.input, /[A-Za-z]:\\|\/tmp\/|uat-/, 'and no path');
   assert.match(command.input, /It wrote <UAT_TARGET>[\\/]notes\.md\./, 'the path the grader wrote, named as UAT_TARGET');
+  assert.match(comment.input, /^## `run-b`\n\n```text\n--cases b\n```\n\n/, 'the comment on the open issue is a section of a new issue\'s body: the run, its --cases list in a text block');
+  assert.match(comment.input, /^- \*\*Fail: b\*\*/m, 'and its summary');
+  assert.doesNotMatch(comment.input, /[A-Za-z]:\\|\/tmp\/|uat-/, 'with no path');
   assert.equal(plan.body.warning, null, 'gh has listed the open issues');
   assert.deepEqual(plan.body.links, [{ cases: ['b'], runs: ['run-b'], issue: 7 }]);
   assert.deepEqual(plan.body.elsewhere, [{ run: 'by-hand', folder: byHand }], 'a run whose ledger change is elsewhere is named, and left out');
@@ -1243,8 +1250,8 @@ test('the issue step returns its exact gh command and runs nothing, refuses a co
   assert.equal(confirmed.status, 200, JSON.stringify(confirmed.body));
   assert.equal(confirmed.body.status, 'ran');
   const created = night.ghCalls().slice(before);
-  assert.deepEqual(created.map((call) => call.args), [command.argv.slice(1)]);
-  assert.equal(created[0].stdin, command.input);
+  assert.deepEqual(created.map((call) => call.args), [command.argv.slice(1), comment.argv.slice(1)], 'it opens one issue and comments on the other, and edits no body');
+  assert.deepEqual(created.map((call) => call.stdin), [command.input, comment.input]);
   assert.deepEqual([readJson(join(runA, 'closing.json')).issue, readJson(join(runB, 'closing.json')).issue], [100, 7]);
   assert.equal((await close(url, { step: 'issue' })).body.status, 'done');
 }));
@@ -1319,6 +1326,84 @@ test('confirmed in order, the steps leave one commit of the ledger and drift of 
   assert.doesNotMatch(opened.stdin, /[A-Za-z]:\\|\/tmp\/|uat-/, 'and no path');
   for (const folder of [runA, runB]) assert.equal(readJson(join(folder, 'closing.json')).pr, 'https://github.com/uat/scratch/pull/101');
   assert.deepEqual(night.ghCalls().filter((call) => call.args[1] === 'create').map((call) => call.args.slice(0, 2).join(' ')), ['issue create', 'pr create'], 'one issue and one pull request');
+}));
+
+// A board over the cases a, b and c, with the queue's worktree, whose fake gh
+// lists `issues`, and a night of the runs `runs`, each `[name, steps]` run
+// there in that order.
+async function batchNight(t, issues, runs) {
+  const board = await kitBoard(t, [caseFile('a', { order: 1 }), caseFile('b', { order: 2 }), caseFile('c', { order: 3 })], nothingToReplay, { issues });
+  const { worktree, script } = queueWorktreeOf(board.kit);
+  const folders = {};
+  for (const [name, steps] of runs) folders[name] = await fixtureRun(board.kit, name, steps, { script });
+  await stateOf(board.url);
+  return { ...board, worktree, script, folders };
+}
+
+test('the runs of one batch in a night, known by its first case whatever their --cases lists, get one issue and one Closes or Refs line, which closes when the latest of them passed every case it ran', showingChildLogs(async (t) => {
+  const night = await batchNight(t, [], [
+    ['first', [{ case: 'a', grades: passing('Done a.') }, { case: 'b', grades: fail }, { case: 'c', grades: passing('Done c.') }]],
+    ['retry', [{ case: 'a', grades: passing('Done a again.') }, { case: 'c', grades: passing('Done c again.') }]],
+  ]);
+
+  const issue = await confirmStep(night, { step: 'issue' });
+
+  assert.deepEqual(issue.commands.map((each) => each.argv), [['gh', 'issue', 'create', '--title', 'UAT batch from a', '--body-file', '-']], 'one issue for both runs');
+  const sections = [...issue.commands[0].input.matchAll(/^## `([^`]+)`\n\n```text\n--cases (\S+)\n```$/gm)].map(([, run, list]) => [run, list]);
+  assert.deepEqual(sections, [['first', 'a,b,c'], ['retry', 'a,c']], 'its body names each run with its own --cases list');
+  assert.deepEqual(issue.links, []);
+  for (const step of ['report', 'commit', 'push']) await confirmStep(night, { step });
+  const pr = await confirmStep(night, { step: 'pr' });
+  assert.deepEqual(pr.commands[0].input.match(/^(Closes|Refs) #\d+$/gm), ['Closes #100'], 'one line for the batch, which closes its issue: the retry, the latest run, passed every case it ran');
+}));
+
+test('the issue step links a batch to the oldest open issue that names a list from its first case, warns of the others as duplicates, takes a link by first case or by --cases list, and comments the run there', showingChildLogs(async (t) => {
+  const night = await batchNight(t, [
+    { number: 12, title: 'UAT batch 12', body: 'Runs:\n\n--cases a,b\n' },
+    { number: 9, title: 'UAT batch 9', body: 'Runs:\n\n`a`\n' },
+  ], [['run-a', [{ case: 'a', grades: passing('Done a.') }]]]);
+  const { url, folders } = night;
+  const before = night.ghCalls().length;
+
+  const plan = await close(url, { step: 'issue' });
+  const byList = await close(url, { step: 'issue', links: { 'a,b': 12 } });
+
+  assert.equal(plan.status, 200, JSON.stringify(plan.body));
+  assert.deepEqual(plan.body.commands.map((each) => each.argv), [['gh', 'issue', 'comment', '9', '--body-file', '-']]);
+  assert.match(plan.body.commands[0].input, /^## `run-a`\n\n```text\n--cases a\n```\n/);
+  assert.deepEqual(plan.body.links, [{ cases: ['a'], runs: ['run-a'], issue: 9 }]);
+  assert.match(plan.body.warning, /#12 also tracks the batch from a: close it as a duplicate of #9/);
+  assert.equal(byList.status, 200, JSON.stringify(byList.body));
+  assert.deepEqual(byList.body.commands.map((each) => each.argv), [['gh', 'issue', 'comment', '12', '--body-file', '-']], 'a link keyed by a whole --cases list is read by its first case');
+  assert.match(byList.body.warning, /#9 also tracks the batch from a: close it as a duplicate of #12/);
+
+  const linked = await confirmStep(night, { step: 'issue', links: { a: 12 } });
+
+  assert.deepEqual(linked.links, [{ cases: ['a'], runs: ['run-a'], issue: 12 }]);
+  assert.deepEqual(night.ghCalls().slice(before).map((call) => call.args.slice(0, 3)), [['issue', 'comment', '12']], 'a comment, and no edit of the issue\'s body');
+  assert.equal(readJson(join(folders['run-a'], 'closing.json')).issue, 12);
+}));
+
+test('the issue step refuses runs of one batch that recorded different issues, naming them, until a link chooses one, and then comments there each run reported elsewhere', showingChildLogs(async (t) => {
+  const night = await batchNight(t, [], [
+    ['first', [{ case: 'a', grades: passing('Done a.') }, { case: 'b', grades: fail }]],
+    ['retry', [{ case: 'a', grades: passing('Done a again.') }]],
+  ]);
+  const { url, folders } = night;
+  writeFileSync(join(folders.first, 'closing.json'), JSON.stringify({ issue: 5 }));
+  writeFileSync(join(folders.retry, 'closing.json'), JSON.stringify({ issue: 6 }));
+
+  const refused = await close(url, { step: 'issue' });
+  const chosen = await close(url, { step: 'issue', links: { a: 6 } });
+
+  assert.equal(refused.status, 409, JSON.stringify(refused.body));
+  assert.match(refused.body.message, /#5/);
+  assert.match(refused.body.message, /#6/);
+  assert.match(refused.body.message, /"links"/);
+  assert.equal(chosen.status, 200, JSON.stringify(chosen.body));
+  assert.deepEqual(chosen.body.commands.map((each) => each.argv), [['gh', 'issue', 'comment', '6', '--body-file', '-']]);
+  assert.match(chosen.body.commands[0].input, /^## `first`\n\n```text\n--cases a,b\n```\n/, 'the run reported in #5 is reported in #6 too');
+  assert.deepEqual(chosen.body.links, [{ cases: ['a'], runs: ['first', 'retry'], issue: 6 }]);
 }));
 
 test('clean, once the pull request is open, and still once it merged, names each case of the run that did not pass before it runs, and keeps the run\'s record', showingChildLogs(async (t) => {

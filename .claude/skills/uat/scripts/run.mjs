@@ -705,7 +705,8 @@ const AUTO_LINE = `${AUTO} --run <run> --source <clone>`;
 // The state of UAT, as data: the one derivation that `due` prints and `status`
 // renders. With a release, a pass dated before it is due too. With issues, as
 // `gh issue list --json number,title,body` prints them, each run names the
-// open "UAT batch" issues that track it; without, its tracking is null.
+// oldest open "UAT batch" issue that tracks it, as a list of one, or none;
+// without, its tracking is null.
 //
 // - due: each due case and its reason, in case order.
 // - gate: 'clear' when no case is due, else 'closed'.
@@ -756,7 +757,9 @@ function uatState(casesDir, { release = null, issues = null } = {}) {
     runsToo: batch.cases.filter((id) => !batch.due.includes(id)),
     paste: batch.paste,
     line: `${command} ${batch.paste}`,
-    tracking: issues ? trackingIssues(issues, batch.cases) : null,
+    // The oldest issue that tracks it: any other is a duplicate, which the
+    // board's issue step names.
+    tracking: issues ? trackingIssues(issues, batch.cases).slice(0, 1) : null,
   });
   const orderOf = (batch) => byId.get(batch.cases[0]).order;
   const inRunOrder = (list) => [...list].sort((a, b) => orderOf(a) - orderOf(b));
@@ -797,18 +800,30 @@ function uatState(casesDir, { release = null, issues = null } = {}) {
   };
 }
 
-// A batch issue tracks a batch when it is open, its title starts "UAT batch"
-// and its body names the batch's --cases list whole: on a line of its own, as
-// the batch issues do in their `text` block, in backticks or not, or after
-// `--cases`. A longer or shorter list is another batch, and a case id in a
-// sentence names no list.
+// A batch is known by its first case, the one its other cases start from, so
+// a batch issue tracks a batch when it is open, its title starts "UAT batch"
+// and its body names a --cases list that starts with the batch's first case,
+// whatever its length or its other cases: a retry runs fewer or more of them.
+// A list is named on a line of its own, as the batch issues do in their
+// `text` block, in backticks or not, or after `--cases`; a case id in a
+// sentence names no list. The issues come oldest first: the first is the
+// batch's issue, and any other one tracking it a duplicate.
 function trackingIssues(issues, ids) {
-  const list = escapeRegExp(ids.join(','));
-  const named = [new RegExp(`^[ \\t]*(${list}|\`${list}\`)[ \\t]*$`, 'm'), new RegExp(`--cases[ \\t]+${list}(?![\\w,-])`)];
+  if (ids.length === 0) return [];
   return issues
     .filter((issue) => (issue.state ?? 'OPEN').toUpperCase() === 'OPEN' && /^UAT batch\b/i.test(issue.title ?? ''))
-    .filter((issue) => named.some((pattern) => pattern.test((issue.body ?? '').replace(/\r\n/g, '\n'))))
-    .map((issue) => issue.number);
+    .filter((issue) => firstCasesNamed(issue.body ?? '').has(ids[0]))
+    .map((issue) => issue.number)
+    .sort((a, b) => a - b);
+}
+
+// The first case of each --cases list `body` names, as trackingIssues reads them.
+function firstCasesNamed(body) {
+  const text = body.replace(/\r\n/g, '\n');
+  const onALine = [...text.matchAll(/^[ \t]*`?([^\s,`]+)(?:,[^\s,`]+)*`?[ \t]*$/gm)].map(([, first]) => first);
+  // A list after --cases may end a sentence.
+  const afterFlag = [...text.matchAll(/--cases[ \t]+([^\s,`]+)/g)].map(([, first]) => first.replace(/[.;:)]+$/, ''));
+  return new Set([...onALine, ...afterFlag]);
 }
 
 const plural = (count, noun, many = `${noun}s`) => `${count} ${count === 1 ? noun : many}`;
@@ -1224,7 +1239,7 @@ function statusMarkdown(state) {
   const tracking = (run) => {
     if (run.tracking === null) return '- Tracking issue: not looked up, as no `--issues` file was given.';
     return run.tracking.length === 0
-      ? '- Tracking issue: none. No open "UAT batch" issue names this `--cases` list.'
+      ? `- Tracking issue: none. No open "UAT batch" issue names a \`--cases\` list that starts with \`${run.cases[0]}\`.`
       : `- Tracking issue: ${run.tracking.map((number) => `#${number}`).join(', ')}`;
   };
   // A ledger entry's run, as the day it ran and the issue that reports it.
@@ -1670,8 +1685,8 @@ function closedRuns(target) {
 // ledger. A run that ran its cases elsewhere, as one conducted from another
 // checkout does, wrote its ledger change there, so it is left out of the night
 // and named as `elsewhere`, as closesHere tells them for the review too. `issues` are the open issues gh listed last, or
-// null, and `tracking` the ones among them that track a batch, or null when
-// gh listed none. It is refused with no run to review in the worktree.
+// null, and `tracking` the ones among them that track a batch, by its first
+// case, oldest first, or null when gh listed none. It is refused with no run to review in the worktree.
 function closingNight(target, issues) {
   if (!target) throw new Refused('the board closes a review only with UAT_TARGET set, where the unreviewed runs are');
   const main = tryGit(kitRoot, ['rev-parse', '--verify', '-q', 'refs/remotes/origin/main^{commit}']);
