@@ -6,8 +6,9 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import test from 'node:test';
 
+import { alive as running } from '../.claude/skills/uat/scripts/hold.mjs';
 import { repoRoot } from './fixtures.mjs';
-import { caseFile, git, makeKit, makeRun, runBounded, runScript } from './uat-fixtures.mjs';
+import { caseFile, git, killTree, makeKit, makeRun, runBounded, runScript, startBounded, until } from './uat-fixtures.mjs';
 
 const kitRoot = repoRoot.replaceAll('\\', '/');
 
@@ -419,6 +420,7 @@ test('clean deletes the working copies, restore points and case logs, and keeps 
 
   assert.equal(status, 0, output?.message);
   assert.equal(output.status, 'cleaned');
+  assert.deepEqual(output.stopped, [], 'nothing was left running');
   for (const gone of [stepDir, join(run.runDir, 'steps'), join(run.runDir, 'points.git'), join(run.runDir, 'points'), caseLogs]) {
     assert.equal(existsSync(gone), false, gone);
   }
@@ -427,6 +429,52 @@ test('clean deletes the working copies, restore points and case logs, and keeps 
   }
   assert.ok(existsSync(join(otherLogs, 'session.jsonl')));
   assert.deepEqual(run.sourceState(), before);
+});
+
+// A node process left running, as a server a case session starts, with its
+// current directory in `cwd` and `args` after node; stopped when the test
+// ends if the test left it.
+function leaveRunning(t, cwd, args) {
+  const { child } = startBounded(process.execPath, args, { cwd });
+  t.after(() => killTree(child));
+  return child.pid;
+}
+
+test('clean stops each process whose command line lies under the run folder, then deletes, and lists what it stopped, instead of failing with EPERM', async (t) => {
+  const { run, workdir, stepDir } = finishedRun(t);
+  writeFileSync(join(workdir, 'server.mjs'), 'setInterval(() => {}, 1e9);\n');
+  const pid = leaveRunning(t, workdir, [join(workdir, 'server.mjs')]);
+  await until(() => running(pid), 'the server runs');
+
+  const { status, output } = run.cli('clean');
+
+  assert.equal(status, 0, output?.message);
+  assert.equal(output.status, 'cleaned');
+  assert.deepEqual(output.stopped.map((entry) => entry.pid), [pid]);
+  assert.match(output.stopped[0].commandLine, /server\.mjs/);
+  assert.equal(existsSync(stepDir), false);
+  // Elsewhere than Windows the stopped server, a child of this test, stays a
+  // zombie that answers signal 0 until this process reaps it.
+  await until(() => !running(pid), 'the server is gone');
+});
+
+test('a delete that still fails names the path and its code, and a process that may hold it as its current directory, which clean cannot find', { skip: process.platform !== 'win32' && 'only Windows refuses to delete the current directory of a process' }, async (t) => {
+  const { run, workdir } = finishedRun(t);
+  const pid = leaveRunning(t, workdir, ['-e', 'setInterval(() => {}, 1e9)']);
+  await until(() => running(pid), 'the process runs');
+
+  const { status, output } = run.cli('clean');
+
+  assert.equal(status, 1);
+  // Windows refuses with EPERM or EBUSY, depending on the folder and the machine.
+  assert.match(output.message, /could not delete: .*\((EPERM|EBUSY)\)/);
+  assert.match(output.message, /current directory/);
+  assert.equal(running(pid), true, 'its command line names nothing under the run folder');
+  // Stopped here, since the test's temporary folder is deleted before its
+  // other after hooks run.
+  process.kill(pid);
+  await until(() => !running(pid), 'the process stops');
+  await until(() => run.cli('clean').status === 0, 'clean deletes once it is closed');
 });
 
 test('a cleaned run can be cleaned again and still reports', (t) => {

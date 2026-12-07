@@ -3,17 +3,21 @@
 // review is sorted the same way every time, and it reads no file: run.mjs
 // gathers each case from its run folder and gives it here.
 //
-// A case needs a look when a grade may be wrong, for each of these reasons,
-// in this order:
+// A case needs a look when a grade may be wrong, or when its case session
+// left behind what the grade does not cover, for each of these reasons, in
+// this order:
 //
 //   not-passed        its verdict is not Pass, a skip's Not run included
 //   drift             its run added a question the case did not hold
 //   reset             its step was reset and run again
 //   uncited-evidence  a `judge` criterion's evidence cites nothing a reader
 //                     can check (see cites)
+//   left-running      its step left a process running, which the UAT driver
+//                     stopped once the step was graded (processes.mjs): run.mjs
+//                     gives each case the processes stopped as `leftRunning`
 //
-// Every other case is a clean pass: every assertion passed and no drift, and
-// the review folds it away.
+// Every other case is a clean pass: it passed and none of these reasons holds,
+// and the review folds it away.
 //
 // The review is grouped by run, so no case sits beside another run's: the
 // newest run first, a run whose start cannot be read after the rest, and two
@@ -21,7 +25,7 @@
 // the cases that need a look come first, by their first reason in the order
 // above, then the clean passes; within each, by the case's place in its run.
 
-export const LOOK_REASONS = ['not-passed', 'drift', 'reset', 'uncited-evidence'];
+export const LOOK_REASONS = ['not-passed', 'drift', 'reset', 'uncited-evidence', 'left-running'];
 
 // Whether `evidence` cites what a reader can check, as GRADING.md asks for:
 // a quote of three words or more, in double quotes or typographic quotes, a
@@ -47,6 +51,7 @@ function lookOf(entry) {
     drift: entry.drift > 0,
     reset: entry.resets > 0,
     'uncited-evidence': entry.criteria.some((criterion) => !criterion.cited),
+    'left-running': entry.leftRunning.length > 0,
   };
   return LOOK_REASONS.filter((reason) => reasons[reason]);
 }

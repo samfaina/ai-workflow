@@ -93,6 +93,7 @@ import { alive, holderOf, takeHold } from './hold.mjs';
 import { readJson, readJsonOrNull, writeJson } from './json-file.mjs';
 import { LAUNCH_FILE, launchAuto, launchDetached, LOG_FILE, readLog } from './launch.mjs';
 import { logFolder } from './log-folder.mjs';
+import { LEFT_RUNNING_FILE, stopProcessesUnder } from './processes.mjs';
 import { regrade } from './regrade.mjs';
 import { Refused } from './refused.mjs';
 import { cites, morningReview, runOrder } from './review.mjs';
@@ -1316,7 +1317,12 @@ function batchesOf(chains, dueCases) {
 
 // Deletes what a finished run no longer needs and keeps its record. Each log
 // folder's name is built from a working copy under this run folder, so no other
-// project's logs can match. It can run again after a failure.
+// project's logs can match. It can run again after a failure. First it stops
+// every process whose command line or executable lies under the run folder
+// (processes.mjs), such as a server a case session left running, which would
+// otherwise keep a working copy from being deleted, and prints each one it
+// stopped. A process that only has its current directory there cannot be
+// found by its command line, so a delete that still fails says so.
 function clean(options) {
   const runDir = resolve(options.run);
   const state = loadState(runDir);
@@ -1327,9 +1333,15 @@ function clean(options) {
   // What auto's liveness check left: its folder, and the session log of its working copy.
   const liveness = join(runDir, 'liveness');
   const livenessLogs = logFolder(join(realpathSync(runDir), 'liveness', 'repo'));
+  const stopped = stopProcessesUnder(runDir);
   const failed = deleteAll([...logs, livenessLogs, liveness, steps, store, points]);
-  if (failed.length > 0) throw new Refused(`could not delete: ${failed.join(', ')}`);
-  print({ status: 'cleaned', run: runDir });
+  if (failed.length > 0) {
+    const first = stopped.length === 0 ? '' : ` It stopped first: ${stopped.map((entry) => `${entry.pid} (${entry.commandLine ?? entry.executable})`).join(', ')}.`;
+    throw new Refused(
+      `could not delete: ${failed.join(', ')}. A process may still have it open as its current directory, which clean cannot find by its command line: close it, as a case session still open, and run clean again.${first}`,
+    );
+  }
+  print({ status: 'cleaned', run: runDir, stopped });
 }
 
 // A retry of a finished run that did not pass, recorded in its run folder,
@@ -1581,7 +1593,9 @@ function fetchMainInBackground() {
 }
 
 // The run in `folder` as the review gathers it, its cases in run order with
-// what review.md holds of each, or null when its state cannot be read, as a
+// what review.md holds of each and `leftRunning`, the processes the UAT
+// driver stopped once its step was graded, as its step folder records them,
+// none once the run is cleaned; or null when its state cannot be read, as a
 // run written over since unreviewedRuns read it may leave it.
 function reviewRun(folder) {
   const state = readJsonOrNull(paths(folder).state);
@@ -1592,6 +1606,7 @@ function reviewRun(folder) {
   const cases = state.cases.map((id) => {
     const outcome = state.results[id];
     const result = readJsonOrNull(paths(folder).result(id));
+    const leftRunning = readJsonOrNull(join(paths(folder).step(id), LEFT_RUNNING_FILE));
     return {
       run,
       ref,
@@ -1604,6 +1619,7 @@ function reviewRun(folder) {
       findings: result?.findings ?? { skill: [], environment: [] },
       drift: state.drift?.[id] ?? 0,
       resets: state.resets?.[id] ?? 0,
+      leftRunning: Array.isArray(leftRunning) ? leftRunning : [],
     };
   });
   return { run, folder, createdAt: state.createdAt, by: launched?.by ?? null, ref, casesDir: state.casesDir, cases };

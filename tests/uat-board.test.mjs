@@ -1020,6 +1020,8 @@ async function fixtureRun(kit, name, steps, { finished = true, launch, script = 
     const grades = join(kit.root, `grades-${name}-${step.case}.json`);
     writeFileSync(grades, JSON.stringify(step.grades));
     await cli('record', '--grades', grades);
+    // What the UAT driver records once it stopped what the step left running.
+    if (step.leftRunning) writeFileSync(join(runDir, 'steps', step.case, 'left-running.json'), JSON.stringify(step.leftRunning));
   }
   if (finished) await cli('report');
   if (launch) writeFileSync(join(runDir, 'launch.json'), JSON.stringify(launch));
@@ -1053,7 +1055,9 @@ const reviewCases = [
   caseFile('reset', { order: 5 }),
   caseFile('cited', { order: 6, assertions: [{ judge: explains }, { judge: names }, { judge: runs }, { judge: quotes }, { judge: builds }] }),
   caseFile('skipped', { order: 7 }),
+  caseFile('server', { order: 8 }),
 ];
+const leftServer = { pid: 4242, commandLine: 'node node_modules/tsx/dist/cli.mjs src/server.ts', executable: 'node.exe', stoppedAt: '2026-01-01T00:30:00.000Z' };
 
 test('the review holds each unreviewed run that closes here, newest first, each with first its cases that need a look and why, then its clean passes, with what review.md holds and the ref of a run not at main, and holds apart a run closed elsewhere', showingChildLogs(async (t) => {
   const { kit, url } = await kitBoard(t, reviewCases, nothingToReplay);
@@ -1081,6 +1085,7 @@ test('the review holds each unreviewed run that closes here, newest first, each 
       { id: 5, result: 'pass', evidence: 'Makefile:12 holds the new target' },
     ]) },
     { case: 'skipped', skip: 'An assisted case, which only runs with a person.' },
+    { case: 'server', leftRunning: [leftServer], grades: passing('Done, with the server it started left running.') },
   ], { script, launch: { by: 'board', ref: 'feature/x', commit: kit.originMain(), pid: 0, startedAt: '2026-01-01T00:00:00.000Z', endedAt: '2026-01-01T01:00:00.000Z', exit: 0 } });
   // Conducted from the kit checkout, the newest of all, so its ledger change
   // is there, not in the worktree.
@@ -1092,13 +1097,14 @@ test('the review holds each unreviewed run that closes here, newest first, each 
   assert.equal(review.body.main, kit.originMain(), 'unreviewed against origin/main');
   assert.equal(review.body.fetched, true);
   assert.deepEqual(review.body.runs.map(({ run, by, ref, cases }) => ({ run, by, ref, cases })), [
-    { run: 'run-b', by: 'board', ref: 'feature/x', cases: ['reset', 'cited', 'skipped'] },
+    { run: 'run-b', by: 'board', ref: 'feature/x', cases: ['reset', 'cited', 'skipped', 'server'] },
     { run: 'run-a', by: null, ref: null, cases: ['clean', 'uncited', 'failed', 'drifted'] },
   ], 'newest first, each with its cases in run order');
   assert.deepEqual(review.body.runs.map((run) => run.entries.map((each) => [each.run, each.case, each.look])), [
     [
       ['run-b', 'skipped', ['not-passed']],
       ['run-b', 'reset', ['reset']],
+      ['run-b', 'server', ['left-running']],
       ['run-b', 'cited', []],
     ],
     [
@@ -1124,8 +1130,10 @@ test('the review holds each unreviewed run that closes here, newest first, each 
     findings: { skill: ['the skill stops before it writes'], environment: ['the clone was slow'] },
     drift: 0,
     resets: 0,
+    leftRunning: [],
     look: ['not-passed'],
   });
+  assert.deepEqual(byId.server.leftRunning, [leftServer], 'what the driver stopped, from the step folder');
   assert.deepEqual(byId.uncited.criteria[0], { criterion: explains, result: 'pass', evidence: 'it looked right', cited: false });
   assert.deepEqual(byId.uncited.criteria.map((criterion) => criterion.cited), [false, false, false, false], 'a file named without its line, in backticks or not, or a quote of one word, cites nothing');
   assert.deepEqual(byId.cited.criteria.map((criterion) => criterion.cited), [true, true, true, true, true], "a quote, a file and line, a command's output, a typographic quote, a file with no extension and its line");

@@ -296,6 +296,10 @@ export function fakeClaude({ root, clock }, script) {
     // `{ at, waitFor }` each, in order: a session counts in sessions() as soon
     // as its call is logged, before it takes its turn.
     waits: () => jsonLinesOf(join(dir, 'waits.jsonl')),
+    // The processes the sessions started with a Bash call's `start` and left
+    // running, `{ pid, args }` each, in order.
+    startedFile: join(dir, 'started.jsonl'),
+    started: () => jsonLinesOf(join(dir, 'started.jsonl')),
   };
 }
 

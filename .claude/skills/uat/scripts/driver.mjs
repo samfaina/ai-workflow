@@ -4,7 +4,8 @@
 // flows keep the same state, refusals and files:
 //
 //   next → shell lines → case session in `claude -p` → follow-up turns →
-//   check → grading → record → cleanup lines, until next is done, then report.
+//   check → grading → record → stop what the step left running → cleanup
+//   lines, until next is done, then report.
 //
 // A case session runs in the working copy with the kit loaded from this
 // checkout, and its permission prompts go to the permission host
@@ -39,7 +40,8 @@
 // UAT_MAX_WEEKLY, since no default is committed. The wait and the stop are
 // recorded in the run folder, in pause.json, for the UAT board to show. A run
 // it stops can be resumed with `auto --run <dir>`: a step left without a
-// result is reset and run again from its restore point. Before each case it also stops, with no
+// result is reset and run again from its restore point, once what that
+// attempt left running is stopped. Before each case it also stops, with no
 // report, once the moment --until gives has come or the file --stop-file names
 // exists: the UAT queue's cut-off and its stop request (clock.mjs).
 
@@ -55,7 +57,8 @@ import { readCase } from './fingerprint.mjs';
 import { gitResult } from './git.mjs';
 import { githubRepo } from './github-repo.mjs';
 import { assertionResultsOf, failedAssertions, judgeCriteria, uncheckedTurns, VERDICTS } from './grades.mjs';
-import { readJson, writeJson } from './json-file.mjs';
+import { readJson, readJsonOrNull, writeJson } from './json-file.mjs';
+import { LEFT_RUNNING_FILE, stopProcessesUnder } from './processes.mjs';
 import { Refused } from './refused.mjs';
 import { callsOf } from './shell-commands.mjs';
 
@@ -183,7 +186,8 @@ const startedStamp = (startedAt) => new Date(startedAt).toISOString().replace(/\
 
 // The case's cleanup lines, so that it leaves the scratch repo as later runs
 // expect: run once the step is graded and recorded, whatever its verdict, and
-// before a step cut short starts again, for what that attempt created. A
+// before a step cut short starts again, for what that attempt created, each
+// time once stopLeftRunning has stopped what the step left running. A
 // cleanup that fails stops the run, since the next case would start from a
 // host left dirty. `next` says how the run goes on once it is undone by hand.
 function runCleanup(uatCase, startedAt, where, next) {
@@ -195,6 +199,38 @@ function runCleanup(uatCase, startedAt, where, next) {
     if (!(error instanceof Refused)) throw error;
     throw new Refused(`${error.message}. Undo by hand what the step left, then run auto again: ${next}`);
   }
+}
+
+// Stops every process the step left running in its working copy, as
+// processes.mjs finds them, and adds each to LEFT_RUNNING_FILE in the step
+// folder, for the morning review: a server a case session started there
+// would otherwise hold its port for later cases and runs, and keep the
+// working copy from being deleted. The driver itself is never stopped. A case
+// that continues an earlier one runs in that case's working copy, so what an
+// earlier step of the chain left running is stopped too: a restore point
+// never carries processes. A step that left nothing running gets no file. The
+// record of a step cut short goes with the step folder its reset deletes: the
+// reset itself is what puts that case in the morning review.
+function stopLeftRunning(stepDir, workdir) {
+  const stopped = stopProcessesUnder(workdir);
+  if (stopped.length === 0) return;
+  const file = join(stepDir, LEFT_RUNNING_FILE);
+  writeJson(file, [...(readJsonOrNull(file) ?? []), ...stopped]);
+}
+
+// Stops what the step left running, then runs `cleanup`, its cleanup lines.
+// They run even when the stop fails, as when the processes cannot be listed,
+// since a step with a result never runs them again; that failure then stops
+// the run.
+function stopThenCleanup(stepDir, workdir, cleanup) {
+  let failure = null;
+  try {
+    stopLeftRunning(stepDir, workdir);
+  } catch (error) {
+    failure = error;
+  }
+  cleanup();
+  if (failure) throw failure;
 }
 
 // Pacing on the plan's quota. A case session's stream carries
@@ -912,7 +948,7 @@ function runStep(run, uatCase, brief) {
     writeJson(gradesFile, fallbackGrades(uatCase, error));
     runMjs('record', runDir, '--grades', gradesFile);
   }
-  runCleanup(uatCase, startedAt, { workdir, stepDir, env: step.env }, 'the result is recorded, so it goes on with the next case');
+  stopThenCleanup(stepDir, workdir, () => runCleanup(uatCase, startedAt, { workdir, stepDir, env: step.env }, 'the result is recorded, so it goes on with the next case'));
 }
 
 // The quota thresholds, in percent of each window, from the flags or else the
@@ -1040,9 +1076,10 @@ export async function auto(options) {
       runMjs('skip', runDir, '--reason', `Blocked: it starts from ${brief.needs}, which did not pass and so left no restore point.`);
     } else if (brief.resumed) {
       // A step cut short cannot be resumed half-way: it starts again from its
-      // restore point, once its cleanup has closed what that attempt created.
+      // restore point, once what that attempt left running is stopped and its
+      // cleanup has closed what it created.
       const where = { workdir: brief.workdir, stepDir: brief.stepDir, env: githubEnv(brief.stepDir) };
-      runCleanup(uatCase, brief.startedAt, where, 'it starts the step again from its restore point');
+      stopThenCleanup(brief.stepDir, brief.workdir, () => runCleanup(uatCase, brief.startedAt, where, 'it starts the step again from its restore point'));
       runMjs('reset', runDir, '--case', id);
     } else {
       runStep(run, uatCase, brief);
