@@ -75,6 +75,26 @@ test('Start records a process identity: the process id with its command line or 
   }
 });
 
+// Run 20261208-aw-intake-feature: the generated start.sh recorded whatever
+// listened on the port after `npm start` as its own, and stop.sh killed it.
+test('Start records only the processes it launched, by the id the launch returned, never one found by its port', () => {
+  for (const text of [operation('Start'), templateStart]) {
+    assert.match(text, /only a process it launched, by the id the launch returned/i);
+    assert.match(text, /never one found by its port/i);
+  }
+});
+
+test('what a launcher spawns, such as the server under `npm start`, stops with the launcher\'s tree, not on a record of its own', () => {
+  for (const text of [operation('Start'), templateStart]) {
+    assert.match(text, /spawns?\b.*is not recorded on its own/i);
+  }
+  for (const text of [operation('Clean up'), templateCleanUp]) {
+    assert.match(text, /with the processes it spawned/i);
+    assert.match(text, /`taskkill \/\/T`/);
+    assert.match(text, /process group/i);
+  }
+});
+
 test('Clean up signals a process only when its identity matches, and reports a mismatch', () => {
   for (const text of [operation('Clean up'), templateCleanUp]) {
     assert.match(text, /signal only on a match/i);

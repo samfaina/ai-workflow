@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 import { alive as running } from '../.claude/skills/uat/scripts/hold.mjs';
+import { listProcesses } from '../.claude/skills/uat/scripts/processes.mjs';
 import { repoRoot } from './fixtures.mjs';
 import { caseFile, fakeClaude, fakeUserEnvironment, FIXED_TIME, fixedTimePlus, git, makeRun, runBounded, runScript, timesIn } from './uat-fixtures.mjs';
 
@@ -883,10 +884,18 @@ const startServer = [write('{{CWD}}/server.mjs', 'setInterval(() => {}, 1e9);\n'
 // started is still running when the line runs: `alive` or `gone`.
 const sawServer = (fake, file) =>
   `$p = (Get-Content -Path '${fake.startedFile}' -TotalCount 1 | ConvertFrom-Json).pid; Add-Content -Path '${file}' -Value $(if (Get-Process -Id $p -ErrorAction SilentlyContinue) { 'alive' } else { 'gone' })`;
+// Whether `server`, as fake.started() gives it, is still running: a process
+// with its pid whose command line names its script. A pid alone is not
+// enough: Windows hands a freed pid to the next process it starts, and with
+// the whole suite running in parallel the server's pid can name another
+// process by the time the test looks.
+const pathText = (text) => text.replaceAll('\\', '/').toLowerCase();
+const serverRunning = ({ pid, args }) =>
+  running(pid) && listProcesses().some((entry) => entry.pid === pid && entry.commandLine !== null && pathText(entry.commandLine).includes(pathText(args[0])));
 // Stops, once the test ends, each server the fake started that a failure left.
 const stopServers = (t, fake) =>
   t.after(() => {
-    for (const { pid } of fake.started()) if (running(pid)) process.kill(pid);
+    for (const server of fake.started()) if (serverRunning(server)) process.kill(server.pid);
   });
 
 test('a process the case session left running under its working copy is stopped once the step is recorded, before its cleanup lines, and the step folder records it', (t) => {
@@ -901,7 +910,7 @@ test('a process the case session left running under its working copy is stopped 
   assert.equal(result.status, 0, result.report);
   const [server] = fake.started();
   assert.equal(run.state().results.a.verdict, 'Pass');
-  assert.equal(running(server.pid), false, 'the server is stopped');
+  assert.equal(serverRunning(server), false, 'the server is stopped');
   assert.deepEqual(readText(saw).trim().split(/\r?\n/), ['gone'], 'before the cleanup lines ran');
   const record = JSON.parse(readText(join(run.runDir, 'steps', 'a', 'left-running.json')));
   assert.deepEqual(record.map((entry) => entry.pid), [server.pid]);
@@ -921,12 +930,12 @@ test('a step left without a result has the processes it left stopped when auto r
   const stopped = auto(run, fake);
   assert.equal(stopped.status, 1, stopped.report);
   const [server] = fake.started();
-  assert.equal(running(server.pid), true, 'the server outlives the step cut short');
+  assert.equal(serverRunning(server), true, 'the server outlives the step cut short');
 
   const resumed = auto(run, fake);
 
   assert.equal(resumed.status, 0, resumed.report);
-  assert.equal(running(server.pid), false);
+  assert.equal(serverRunning(server), false, 'the server is stopped');
   assert.deepEqual(readText(saw).trim().split(/\r?\n/), ['gone', 'gone'], "the reset's cleanup lines, then the cleanup lines of the step run again, each after the stop");
   assert.equal(run.state().results.a.verdict, 'Pass');
   assert.deepEqual(run.state().resets, { a: 1 });
