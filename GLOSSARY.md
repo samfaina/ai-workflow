@@ -223,7 +223,7 @@ A `file:line` reference in a verify skill, in its `SKILL.md` or in one of its he
 _Avoid_: source link, reference (alone)
 
 **Process identity**:
-What a verify skill records for each process it starts: the process id with the process's command line or start time, so that it signals only that process.
+What a verify skill records for each process it launches: the process id the launch returned, with the process's command line or start time, so that it signals only that process and what it spawned. Never one found by its port.
 _Avoid_: PID file, process handle
 
 **Verify journey**:

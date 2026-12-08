@@ -9,7 +9,7 @@ Start <app>, drive it the way a user does, observe what it does, and clean up. W
 
 ## Start
 
-<The command that runs the app, from the repo root, and where it comes from (file and line). The environment it needs: each variable, with where the user keeps its value, never the value of a secret. The services it depends on and how to start them. Check the port first, where the app has one, and, when it is held, apply Diagnose's fix for a port in use. Whether it runs in the background, and how to keep its output. How it records the process identity of each process it starts, the process id with its command line or start time, read from the live process, and the ports this run took. Diagnose and Drive use those ports.>
+<The command that runs the app, from the repo root, and where it comes from (file and line). The environment it needs: each variable, with where the user keeps its value, never the value of a secret. The services it depends on and how to start them. Check the port first, where the app has one, and, when it is held, apply Diagnose's fix for a port in use. Whether it runs in the background, and how to keep its output. How it records the process identity of each process it starts, the process id with its command line or start time, read from the live process, and the ports this run took. It records only a process it launched, by the id the launch returned, never one found by its port or by a search; a process the launcher spawns, such as the server under `npm start`, is not recorded on its own, and stops with its launcher. Diagnose and Drive use those ports.>
 
 ## Diagnose
 
@@ -25,7 +25,7 @@ Start <app>, drive it the way a user does, observe what it does, and clean up. W
 
 ## Clean up
 
-<How to stop everything Start started: compare each recorded process identity with the live process and signal only on a match; on a mismatch, signal nothing and report it. The check and the signal use the same kind of process id: in Git Bash `$!` is an MSYS PID, and `taskkill` expects a Windows PID, which `/proc/<pid>/winpid` gives. How to check that nothing Start started is left running and no port this run took is still held. How to reset the state a run changed, such as a database or files it wrote. Clean up after every run, including one that failed.>
+<How to stop everything Start started: compare each recorded process identity with the live process and signal only on a match; on a mismatch, signal nothing and report it. Stop each recorded process together with the processes it spawned: `taskkill //T` with its Windows PID, or, on POSIX, the process group Start gave it by launching it with `setsid`. The check and the signal use the same kind of process id: in Git Bash `$!` is an MSYS PID, and `taskkill` expects a Windows PID, which `/proc/<pid>/winpid` gives. How to check that nothing Start started is left running and no port this run took is still held. How to reset the state a run changed, such as a database or files it wrote. Clean up after every run, including one that failed.>
 
 ## Feature map
 
